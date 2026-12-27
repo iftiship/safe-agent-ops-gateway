@@ -1,0 +1,31 @@
+{
+  "name": "safe-agent-ops-gateway",
+  "version": "0.2.0",
+  "description": "Zero-trust security gateway (AI Agent Firewall) with deterministic policy engine, atomic spend caps, and Telegram HITL approvals.",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "server": "tsx src/server.ts",
+    "mcp": "tsx src/mcp-server.ts",
+    "agent": "tsx src/agent.ts",
+    "test": "tsx src/test-suite.ts",
+    "test:race": "tsx src/test-race.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@supabase/supabase-js": "^2.121.0",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
+  }
+}
