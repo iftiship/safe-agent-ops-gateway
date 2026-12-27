@@ -1,0 +1,317 @@
+import "dotenv/config";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import type { RefundPolicyRef } from "./schemas.js";
+import type { Order, OrderStatus } from "./store.js";
+
+export type AuditVerdict =
+  | "ALLOW"
+  | "PAUSE"
+  | "BLOCK"
+  | "REJECTED_ZOD"
+  | "APPROVED"
+  | "DENIED"
+  | "EXPIRED"
+  | "KILL_SWITCH_RESET";
+
+export interface DbGatewayState {
+  killSwitchActive: boolean;
+  killSwitchReason: string | null;
+  dailyCapInr: number;
+  spentTodayInr: number;
+  updatedAt: string;
+}
+
+export interface DbApprovalRequest {
+  id: string;
+  orderId: string;
+  amount: number;
+  reason: string;
+  policyRef: RefundPolicyRef;
+  status: "PENDING" | "APPROVED" | "REJECTED" | "EXPIRED";
+  telegramMessageId: number | null;
+  expiresAt: string;
+}
+
+export interface AtomicRefundResult {
+  ok: boolean;
+  code: string;
+  message?: string;
+  order_id?: string;
+  amount?: number;
+  spent_today_inr?: number;
+  daily_cap_inr?: number;
+}
+
+let cachedClient: SupabaseClient | null = null;
+
+/**
+ * Returns a server-only Supabase client using SUPABASE_SERVICE_ROLE_KEY.
+ * Created lazily so pure offline scripts (like Step 1 tests) still work without .env.
+ */
+export function getSupabaseClient(): SupabaseClient {
+  if (cachedClient) return cachedClient;
+
+  const url = process.env.SUPABASE_URL;
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  if (!url || !serviceKey) {
+    throw new Error(
+      "Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY. Copy .env.example to .env and fill in your key."
+    );
+  }
+
+  cachedClient = createClient(url, serviceKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
+
+  return cachedClient;
+}
+
+export async function getOrderFromDb(orderId: string): Promise<Order | null> {
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase
+    .from("orders")
+    .select("order_id, customer_id, customer_email, item, amount, status")
+    .eq("order_id", orderId)
+    .maybeSingle();
+
+  if (error) throw error;
+  if (!data) return null;
+
+  return {
+    orderId: data.order_id as string,
+    customerId: data.customer_id as string,
+    customerEmail: data.customer_email as string,
+    item: data.item as string,
+    amount: data.amount as number,
+    status: data.status as OrderStatus,
+  };
+}
+
+export async function getGatewayStateFromDb(): Promise<DbGatewayState> {
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase
+    .from("gateway_state")
+    .select(
+      "kill_switch_active, kill_switch_reason, daily_cap_inr, spent_today_inr, updated_at"
+    )
+    .eq("id", 1)
+    .single();
+
+  if (error) throw error;
+
+  return {
+    killSwitchActive: data.kill_switch_active as boolean,
+    killSwitchReason: (data.kill_switch_reason as string | null) ?? null,
+    dailyCapInr: data.daily_cap_inr as number,
+    spentTodayInr: data.spent_today_inr as number,
+    updatedAt: data.updated_at as string,
+  };
+}
+
+export async function tripKillSwitchInDb(reason: string): Promise<void> {
+  const supabase = getSupabaseClient();
+  const { error } = await supabase
+    .from("gateway_state")
+    .update({
+      kill_switch_active: true,
+      kill_switch_reason: reason,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", 1);
+
+  if (error) throw error;
+}
+
+export async function resetKillSwitchInDb(): Promise<void> {
+  const supabase = getSupabaseClient();
+  const { error } = await supabase
+    .from("gateway_state")
+    .update({
+      kill_switch_active: false,
+      kill_switch_reason: null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", 1);
+
+  if (error) throw error;
+
+  await logAuditEventInDb({
+    tool: "system",
+    verdict: "KILL_SWITCH_RESET",
+    reason: "Human manually reset the kill-switch",
+    payload: {},
+  });
+}
+
+export async function createApprovalRequestInDb(input: {
+  orderId: string;
+  amount: number;
+  reason: string;
+  policyRef: RefundPolicyRef;
+  ttlSeconds?: number;
+}): Promise<DbApprovalRequest> {
+  const supabase = getSupabaseClient();
+  const expiresAt = new Date(
+    Date.now() + (input.ttlSeconds ?? 120) * 1000
+  ).toISOString();
+
+  const { data, error } = await supabase
+    .from("approval_requests")
+    .insert({
+      order_id: input.orderId,
+      amount: input.amount,
+      reason: input.reason,
+      policy_ref: input.policyRef,
+      expires_at: expiresAt,
+    })
+    .select(
+      "id, order_id, amount, reason, policy_ref, status, telegram_message_id, expires_at"
+    )
+    .single();
+
+  if (error) throw error;
+
+  return {
+    id: data.id as string,
+    orderId: data.order_id as string,
+    amount: data.amount as number,
+    reason: data.reason as string,
+    policyRef: data.policy_ref as RefundPolicyRef,
+    status: data.status as DbApprovalRequest["status"],
+    telegramMessageId: (data.telegram_message_id as number | null) ?? null,
+    expiresAt: data.expires_at as string,
+  };
+}
+
+export async function setApprovalTelegramMessageId(
+  approvalId: string,
+  messageId: number
+): Promise<void> {
+  const supabase = getSupabaseClient();
+  const { error } = await supabase
+    .from("approval_requests")
+    .update({ telegram_message_id: messageId })
+    .eq("id", approvalId);
+
+  if (error) throw error;
+}
+
+/**
+ * Atomically executes an approved refund via our Postgres RPC (FOR UPDATE locks).
+ * Guarantees no double-refunds and no racing past the ₹5,000 daily cap.
+ */
+export async function approveAndExecuteRefundInDb(
+  approvalId: string,
+  decidedBy: string
+): Promise<AtomicRefundResult> {
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase.rpc("approve_and_execute_refund", {
+    p_approval_id: approvalId,
+    p_decided_by: decidedBy,
+  });
+
+  if (error) throw error;
+  return data as AtomicRefundResult;
+}
+
+/**
+ * Atomically rejects a PENDING approval request so double-tapping cannot overwrite state.
+ */
+export async function rejectApprovalRequestInDb(
+  approvalId: string,
+  decidedBy: string
+): Promise<{ ok: boolean; message: string }> {
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase
+    .from("approval_requests")
+    .update({
+      status: "REJECTED",
+      decided_by: decidedBy,
+      decided_at: new Date().toISOString(),
+    })
+    .eq("id", approvalId)
+    .eq("status", "PENDING")
+    .select("id, order_id, amount")
+    .maybeSingle();
+
+  if (error) throw error;
+  if (!data) {
+    return { ok: false, message: "Approval already decided or not found" };
+  }
+
+  await logAuditEventInDb({
+    tool: "refund_order",
+    verdict: "DENIED",
+    reason: `Human rejected ₹${data.amount} refund on ${data.order_id} (by ${decidedBy})`,
+    payload: {
+      approval_id: approvalId,
+      order_id: data.order_id,
+      amount: data.amount,
+      decided_by: decidedBy,
+    },
+  });
+
+  return { ok: true, message: `Rejected refund for ${data.order_id}` };
+}
+
+export async function getRecentCallTimestampsFromDb(
+  windowMs: number
+): Promise<number[]> {
+  const supabase = getSupabaseClient();
+  const windowCutoff = new Date(Date.now() - windowMs).toISOString();
+
+  // Fetch recent agent tool-call logs (exclude system/admin events)
+  // AND the latest KILL_SWITCH_RESET so resetting clears the prior burst cleanly.
+  const [callsRes, resetRes] = await Promise.all([
+    supabase
+      .from("audit_logs")
+      .select("created_at")
+      .gte("created_at", windowCutoff)
+      .neq("tool", "system")
+      .in("verdict", ["ALLOW", "PAUSE", "BLOCK", "REJECTED_ZOD"])
+      .order("created_at", { ascending: false })
+      .limit(50),
+    supabase
+      .from("audit_logs")
+      .select("created_at")
+      .eq("verdict", "KILL_SWITCH_RESET")
+      .gte("created_at", windowCutoff)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+  ]);
+
+  if (callsRes.error) throw callsRes.error;
+  if (resetRes.error) throw resetRes.error;
+
+  const resetMs = resetRes.data
+    ? Date.parse(resetRes.data.created_at as string)
+    : 0;
+
+  return (callsRes.data ?? [])
+    .map((row) => Date.parse(row.created_at as string))
+    .filter((ts) => Number.isFinite(ts) && ts > resetMs);
+}
+
+export async function logAuditEventInDb(event: {
+  tool: string;
+  verdict: AuditVerdict;
+  reason: string;
+  payload?: Record<string, unknown>;
+  tripKillSwitch?: boolean;
+}): Promise<void> {
+  const supabase = getSupabaseClient();
+  const { error } = await supabase.from("audit_logs").insert({
+    tool: event.tool,
+    verdict: event.verdict,
+    reason: event.reason,
+    payload: event.payload ?? {},
+    trip_kill_switch: event.tripKillSwitch ?? false,
+  });
+
+  if (error) throw error;
+}

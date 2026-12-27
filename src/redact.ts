@@ -1,0 +1,52 @@
+// Outbound DLP / Scrubber (Step 3.1)
+// Masks emails, phone numbers, and API keys BEFORE any tool output goes back to the AI.
+
+const EMAIL_REGEX = /\b([a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]*@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b/g;
+
+// Matches common API keys & tokens (Supabase, OpenAI, Gemini, Groq, Bearer tokens)
+const SECRET_PATTERNS: RegExp[] = [
+  /sb_secret_[A-Za-z0-9_-]{10,}/g,
+  /sk-[A-Za-z0-9_-]{16,}/g,
+  /AIza[A-Za-z0-9_-]{20,}/g,
+  /gsk_[A-Za-z0-9_-]{16,}/g,
+  /Bearer\s+[A-Za-z0-9._-]{16,}/gi,
+];
+
+// Matches 10-digit Indian phone numbers (with optional +91 / separators)
+const PHONE_REGEX = /(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b/g;
+
+export function redactString(input: string): string {
+  let out = input;
+
+  for (const pattern of SECRET_PATTERNS) {
+    out = out.replace(pattern, "[REDACTED_SECRET]");
+  }
+
+  out = out.replace(EMAIL_REGEX, "$1***@$2");
+  out = out.replace(PHONE_REGEX, "[REDACTED_PHONE]");
+
+  return out;
+}
+
+/**
+ * Recursively scrubs strings inside objects/arrays before returning data to an AI agent.
+ */
+export function redactValue<T>(value: T): T {
+  if (typeof value === "string") {
+    return redactString(value) as T;
+  }
+
+  if (Array.isArray(value)) {
+    return value.map((item) => redactValue(item)) as T;
+  }
+
+  if (value !== null && typeof value === "object") {
+    const cleaned: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value)) {
+      cleaned[key] = redactValue(val);
+    }
+    return cleaned as T;
+  }
+
+  return value;
+}

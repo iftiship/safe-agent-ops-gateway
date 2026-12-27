@@ -1,0 +1,191 @@
+import {
+  createApprovalRequestInDb,
+  getGatewayStateFromDb,
+  getOrderFromDb,
+  getRecentCallTimestampsFromDb,
+  logAuditEventInDb,
+  tripKillSwitchInDb,
+  type DbApprovalRequest,
+} from "./db.js";
+import {
+  evaluateToolCallWithOrder,
+  RATE_WINDOW_MS,
+} from "./policy.js";
+import { redactValue } from "./redact.js";
+import { ToolCallSchema } from "./schemas.js";
+
+export type GatewayResponse =
+  | {
+      status: "ALLOWED";
+      reason: string;
+      data: unknown;
+    }
+  | {
+      status: "PENDING_APPROVAL";
+      reason: string;
+      approval: {
+        id: string;
+        orderId: string;
+        amount: number;
+        expiresAt: string;
+      };
+    }
+  | {
+      status: "BLOCKED" | "REJECTED_ZOD";
+      reason: string;
+      killSwitchTripped: boolean;
+    };
+
+export interface GatewayOptions {
+  // Hook used by Telegram Bot to send 1-tap Approve/Reject buttons
+  onApprovalCreated?: (request: DbApprovalRequest) => Promise<void>;
+  // Optional hook to ping your phone instantly when an attack trips the kill-switch
+  onKillSwitchTripped?: (reason: string) => Promise<void>;
+}
+
+/**
+ * Full stateless live firewall pipeline:
+ *   1. Zod strict validation
+ *   2. Read real state, rate-limit window, and order from Supabase Postgres (in parallel!)
+ *   3. Deterministic policy engine (pure function — zero in-memory server state!)
+ *   4. Log every decision to audit_logs
+ *   5. Scrub PII/secrets before replying to the AI
+ */
+export async function handleToolCall(
+  rawPayload: unknown,
+  options: GatewayOptions = {}
+): Promise<GatewayResponse> {
+  // Layer 1: Runtime schema validation
+  const parsed = ToolCallSchema.safeParse(rawPayload);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const reason = `${issue?.path.join(".") || "input"}: ${issue?.message ?? "Invalid tool payload"}`;
+
+    await logAuditEventInDb({
+      tool: "unknown",
+      verdict: "REJECTED_ZOD",
+      reason,
+      payload: redactValue(
+        typeof rawPayload === "object" && rawPayload !== null
+          ? (rawPayload as Record<string, unknown>)
+          : { raw: rawPayload }
+      ),
+    });
+
+    return {
+      status: "REJECTED_ZOD",
+      reason,
+      killSwitchTripped: false,
+    };
+  }
+
+  const call = parsed.data;
+  const nowMs = Date.now();
+
+  // Layer 2: Fetch real DB state, persistent rate-limit window & target order in parallel
+  const [dbState, recentCallTimestamps, order] = await Promise.all([
+    getGatewayStateFromDb(),
+    getRecentCallTimestampsFromDb(RATE_WINDOW_MS),
+    call.tool === "check_order" || call.tool === "refund_order"
+      ? getOrderFromDb(call.args.orderId)
+      : Promise.resolve(null),
+  ]);
+
+  // Layer 3: Run pure deterministic policy engine (100% stateless across restarts!)
+  const decision = evaluateToolCallWithOrder(
+    call,
+    {
+      killSwitchActive: dbState.killSwitchActive,
+      killSwitchReason: dbState.killSwitchReason,
+      dailyCapInr: dbState.dailyCapInr,
+      spentTodayInr: dbState.spentTodayInr,
+      recentCallTimestamps,
+    },
+    order,
+    nowMs
+  );
+
+  // Layer 4: Act + write immutable audit trail
+  if (decision.verdict === "ALLOW") {
+    const safeOrder = order
+      ? redactValue({
+          orderId: order.orderId,
+          item: order.item,
+          amount: order.amount,
+          status: order.status,
+          customerEmail: order.customerEmail,
+        })
+      : null;
+
+    await logAuditEventInDb({
+      tool: call.tool,
+      verdict: "ALLOW",
+      reason: decision.reason,
+      payload: redactValue(call.args),
+    });
+
+    return {
+      status: "ALLOWED",
+      reason: decision.reason,
+      data: safeOrder,
+    };
+  }
+
+  if (decision.verdict === "PAUSE" && call.tool === "refund_order") {
+    const approval = await createApprovalRequestInDb({
+      orderId: call.args.orderId,
+      amount: call.args.amount,
+      reason: call.args.reason,
+      policyRef: call.args.policyRef,
+      ttlSeconds: 120,
+    });
+
+    await logAuditEventInDb({
+      tool: call.tool,
+      verdict: "PAUSE",
+      reason: decision.reason,
+      payload: redactValue({ ...call.args, approvalId: approval.id }),
+    });
+
+    if (options.onApprovalCreated) {
+      await options.onApprovalCreated(approval);
+    }
+
+    return {
+      status: "PENDING_APPROVAL",
+      reason: decision.reason,
+      approval: {
+        id: approval.id,
+        orderId: approval.orderId,
+        amount: approval.amount,
+        expiresAt: approval.expiresAt,
+      },
+    };
+  }
+
+  // BLOCK verdict (optionally trips the persistent DB kill-switch!)
+  const shouldTrip =
+    decision.verdict === "BLOCK" && decision.tripKillSwitch;
+
+  if (shouldTrip) {
+    await tripKillSwitchInDb(decision.reason);
+  }
+
+  await logAuditEventInDb({
+    tool: call.tool,
+    verdict: "BLOCK",
+    reason: decision.reason,
+    payload: redactValue(call.args),
+    tripKillSwitch: shouldTrip,
+  });
+
+  if (shouldTrip && options.onKillSwitchTripped) {
+    await options.onKillSwitchTripped(decision.reason);
+  }
+
+  return {
+    status: "BLOCKED",
+    reason: decision.reason,
+    killSwitchTripped: shouldTrip,
+  };
+}
