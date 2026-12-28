@@ -1,5 +1,7 @@
 import {
   createApprovalRequestInDb,
+  expireApprovalRequestInDb,
+  findActivePendingApprovalForOrder,
   getGatewayStateFromDb,
   getOrderFromDb,
   getRecentCallTimestampsFromDb,
@@ -132,6 +134,21 @@ export async function handleToolCall(
   }
 
   if (decision.verdict === "PAUSE" && call.tool === "refund_order") {
+    // Reuse an already-active PENDING approval instead of spamming duplicate Telegram cards
+    const existing = await findActivePendingApprovalForOrder(call.args.orderId);
+    if (existing) {
+      return {
+        status: "PENDING_APPROVAL",
+        reason: `Approval already pending for ${existing.orderId} — check Telegram to decide`,
+        approval: {
+          id: existing.id,
+          orderId: existing.orderId,
+          amount: existing.amount,
+          expiresAt: existing.expiresAt,
+        },
+      };
+    }
+
     const approval = await createApprovalRequestInDb({
       orderId: call.args.orderId,
       amount: call.args.amount,
@@ -148,7 +165,22 @@ export async function handleToolCall(
     });
 
     if (options.onApprovalCreated) {
-      await options.onApprovalCreated(approval);
+      try {
+        await options.onApprovalCreated(approval);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error("[TELEGRAM SEND ERROR]", msg);
+        await expireApprovalRequestInDb(
+          approval.id,
+          `Cancelled pending refund for ${approval.orderId}: Telegram notification failed`
+        );
+        return {
+          status: "BLOCKED",
+          reason:
+            "Could not reach Telegram approver — refund cancelled safely (fail-closed).",
+          killSwitchTripped: false,
+        };
+      }
     }
 
     return {
@@ -180,7 +212,12 @@ export async function handleToolCall(
   });
 
   if (shouldTrip && options.onKillSwitchTripped) {
-    await options.onKillSwitchTripped(decision.reason);
+    try {
+      await options.onKillSwitchTripped(decision.reason);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error("[TELEGRAM ALERT ERROR]", msg);
+    }
   }
 
   return {

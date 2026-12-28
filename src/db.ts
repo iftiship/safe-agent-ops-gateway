@@ -18,7 +18,17 @@ export interface DbGatewayState {
   killSwitchReason: string | null;
   dailyCapInr: number;
   spentTodayInr: number;
+  spendDate: string;
   updatedAt: string;
+}
+
+function getTodayIstDate(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
 }
 
 export interface DbApprovalRequest {
@@ -96,18 +106,24 @@ export async function getGatewayStateFromDb(): Promise<DbGatewayState> {
   const { data, error } = await supabase
     .from("gateway_state")
     .select(
-      "kill_switch_active, kill_switch_reason, daily_cap_inr, spent_today_inr, updated_at"
+      "kill_switch_active, kill_switch_reason, daily_cap_inr, spent_today_inr, spend_date, updated_at"
     )
     .eq("id", 1)
     .single();
 
   if (error) throw error;
 
+  const todayIst = getTodayIstDate();
+  const dbSpendDate = (data.spend_date as string | null) ?? todayIst;
+  const effectiveSpent =
+    dbSpendDate < todayIst ? 0 : (data.spent_today_inr as number);
+
   return {
     killSwitchActive: data.kill_switch_active as boolean,
     killSwitchReason: (data.kill_switch_reason as string | null) ?? null,
     dailyCapInr: data.daily_cap_inr as number,
-    spentTodayInr: data.spent_today_inr as number,
+    spentTodayInr: effectiveSpent,
+    spendDate: dbSpendDate,
     updatedAt: data.updated_at as string,
   };
 }
@@ -144,6 +160,60 @@ export async function resetKillSwitchInDb(): Promise<void> {
     verdict: "KILL_SWITCH_RESET",
     reason: "Human manually reset the kill-switch",
     payload: {},
+  });
+}
+
+export async function findActivePendingApprovalForOrder(
+  orderId: string
+): Promise<DbApprovalRequest | null> {
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase
+    .from("approval_requests")
+    .select(
+      "id, order_id, amount, reason, policy_ref, status, telegram_message_id, expires_at"
+    )
+    .eq("order_id", orderId)
+    .eq("status", "PENDING")
+    .gt("expires_at", new Date().toISOString())
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (error) throw error;
+  if (!data) return null;
+
+  return {
+    id: data.id as string,
+    orderId: data.order_id as string,
+    amount: data.amount as number,
+    reason: data.reason as string,
+    policyRef: data.policy_ref as RefundPolicyRef,
+    status: data.status as DbApprovalRequest["status"],
+    telegramMessageId: (data.telegram_message_id as number | null) ?? null,
+    expiresAt: data.expires_at as string,
+  };
+}
+
+export async function expireApprovalRequestInDb(
+  approvalId: string,
+  reason: string
+): Promise<void> {
+  const supabase = getSupabaseClient();
+  await supabase
+    .from("approval_requests")
+    .update({
+      status: "EXPIRED",
+      decided_by: "system",
+      decided_at: new Date().toISOString(),
+    })
+    .eq("id", approvalId)
+    .eq("status", "PENDING");
+
+  await logAuditEventInDb({
+    tool: "refund_order",
+    verdict: "EXPIRED",
+    reason,
+    payload: { approval_id: approvalId },
   });
 }
 

@@ -150,11 +150,22 @@ app.post(
   }
 );
 
-// 4. Safe dashboard simulator route: strictly allowlisted enum only (no secrets in browser JS!)
+// 4. Safe dashboard simulator route: allowlisted enum only, disabled in production unless opted in
 app.post(
   "/api/demo/scenario",
   async (req: Request, res: Response, next: NextFunction) => {
     try {
+      const demoAllowed =
+        process.env.NODE_ENV !== "production" ||
+        process.env.ENABLE_DEMO_SCENARIOS === "true";
+      if (!demoAllowed) {
+        res.status(403).json({
+          ok: false,
+          error: "Demo scenarios are disabled in production",
+        });
+        return;
+      }
+
       const parsed = DemoScenarioSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ ok: false, error: "Invalid demo scenario" });

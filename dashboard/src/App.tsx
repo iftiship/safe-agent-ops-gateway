@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -134,6 +134,24 @@ export default function App() {
   const [resetOpen, setResetOpen] = useState(false);
   const [adminToken, setAdminToken] = useState("");
   const [resetError, setResetError] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   const fetchAll = useCallback(async () => {
     const [stateRes, logsRes, apprRes] = await Promise.all([
@@ -239,7 +257,11 @@ export default function App() {
       const bucket = days.find((d) => d.key === key);
       if (bucket) {
         bucket.calls += 1;
-        if (log.verdict === "BLOCK" || log.verdict === "REJECTED_ZOD") {
+        if (
+          log.verdict === "BLOCK" ||
+          log.verdict === "REJECTED_ZOD" ||
+          log.verdict === "DENIED"
+        ) {
           bucket.blocked += 1;
         }
       }
@@ -293,8 +315,14 @@ export default function App() {
   }, [logs, filter, search]);
 
   const showToast = (kind: ToastMessage["kind"], text: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setToast({ kind, text });
-    window.setTimeout(() => setToast(null), 4500);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 4500);
   };
 
   async function runScenario(
@@ -361,7 +389,7 @@ export default function App() {
       setResetError(null);
       await fetchAll();
     } catch {
-      setResetError("Could not reach gateway server at localhost:3000.");
+      setResetError(`Could not reach gateway server at ${GATEWAY_URL}.`);
     } finally {
       setBusy(false);
     }
@@ -395,6 +423,7 @@ export default function App() {
         <div className="search-box">
           <Search size={14} strokeWidth={1.9} />
           <input
+            ref={searchInputRef}
             type="text"
             placeholder="Search logs..."
             value={search}
@@ -654,7 +683,7 @@ export default function App() {
                   <div className="panel-head">
                     <div>
                       <h2 className="panel-title">Attack Simulator</h2>
-                      <div className="panel-sub">Fires real requests at localhost:3000</div>
+                      <div className="panel-sub">Fires real requests at {GATEWAY_URL.replace(/^https?:\/\//, "")}</div>
                     </div>
                     <span className="kbd" style={{ padding: "5px 9px", fontSize: 11 }}>
                       Live API
