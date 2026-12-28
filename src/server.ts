@@ -150,18 +150,16 @@ app.post(
   }
 );
 
-// 4. Safe dashboard simulator route: allowlisted enum only, disabled in production unless opted in
+// 4. Safe dashboard simulator route: strictly fail-closed opt-in (must set ENABLE_DEMO_SCENARIOS=true)
 app.post(
   "/api/demo/scenario",
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const demoAllowed =
-        process.env.NODE_ENV !== "production" ||
-        process.env.ENABLE_DEMO_SCENARIOS === "true";
-      if (!demoAllowed) {
+      if (process.env.ENABLE_DEMO_SCENARIOS !== "true") {
         res.status(403).json({
           ok: false,
-          error: "Demo scenarios are disabled in production",
+          error:
+            "Demo scenarios are disabled. Set ENABLE_DEMO_SCENARIOS=true for local testing.",
         });
         return;
       }

@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { redactString } from "./redact.js";
 import type { RefundPolicyRef } from "./schemas.js";
 import type { Order, OrderStatus } from "./store.js";
 
@@ -234,7 +235,7 @@ export async function createApprovalRequestInDb(input: {
     .insert({
       order_id: input.orderId,
       amount: input.amount,
-      reason: input.reason,
+      reason: redactString(input.reason),
       policy_ref: input.policyRef,
       expires_at: expiresAt,
     })

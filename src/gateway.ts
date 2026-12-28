@@ -13,7 +13,7 @@ import {
   evaluateToolCallWithOrder,
   RATE_WINDOW_MS,
 } from "./policy.js";
-import { redactValue } from "./redact.js";
+import { redactString, redactValue } from "./redact.js";
 import { ToolCallSchema } from "./schemas.js";
 
 export type GatewayResponse =
@@ -134,9 +134,23 @@ export async function handleToolCall(
   }
 
   if (decision.verdict === "PAUSE" && call.tool === "refund_order") {
-    // Reuse an already-active PENDING approval instead of spamming duplicate Telegram cards
+    const safeReason = redactString(call.args.reason);
+
+    // Reuse an already-active PENDING approval instead of spamming duplicate Telegram cards,
+    // while STILL logging this attempt so the persistent loop detector counts every repeat.
     const existing = await findActivePendingApprovalForOrder(call.args.orderId);
     if (existing) {
+      await logAuditEventInDb({
+        tool: call.tool,
+        verdict: "PAUSE",
+        reason: `Duplicate refund request while approval for ${existing.orderId} is already pending`,
+        payload: redactValue({
+          ...call.args,
+          existingApprovalId: existing.id,
+          duplicatePending: true,
+        }),
+      });
+
       return {
         status: "PENDING_APPROVAL",
         reason: `Approval already pending for ${existing.orderId} — check Telegram to decide`,
@@ -152,7 +166,7 @@ export async function handleToolCall(
     const approval = await createApprovalRequestInDb({
       orderId: call.args.orderId,
       amount: call.args.amount,
-      reason: call.args.reason,
+      reason: safeReason,
       policyRef: call.args.policyRef,
       ttlSeconds: 120,
     });

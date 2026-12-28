@@ -31,12 +31,12 @@ flowchart LR
 
 | Layer | File | What It Stops |
 |---|---|---|
-| **Zero-Trust Agent Auth** | `src/server.ts` | Timing-safe `AGENT_API_TOKEN` Bearer check on `POST /api/tool-call`. Dashboard uses a separate allowlisted enum-only route (`POST /api/demo/scenario`). |
+| **Zero-Trust Agent Auth** | `src/server.ts` | Timing-safe `AGENT_API_TOKEN` Bearer check on `POST /api/tool-call`. Dashboard demo route (`POST /api/demo/scenario`) fails closed (`403`) unless `ENABLE_DEMO_SCENARIOS=true`. |
 | **Strict Schema Guard** | `src/schemas.ts` | Zod `.strict()` rejects negative/float amounts, SQL-injection strings, unknown tools, and sneaky injected fields (`overrideCap: true`). |
-| **Cite-Before-Act Policy** | `src/policy.ts` | Pure deterministic engine verifies real orders exist, blocks double-refunds, demands valid `policyRef` codes, blocks `delete_customer`, and catches runaway loops (`>6 calls / 10s`). |
-| **Atomic Spend Cap & Replay Lock** | `supabase/migrations/001_initial_schema.sql` | Postgres `approve_and_execute_refund()` uses `FOR UPDATE` row locks so parallel refunds cannot race past `₹5,000` and double-tapping Approve cannot double-refund. |
-| **Human-in-the-Loop (HITL)** | `src/telegram.ts` | Inline Telegram buttons locked strictly to `TELEGRAM_ALLOWED_USER_ID`, 2-minute expiry TTL, HTML-escaped payloads, and instant button removal after decision. |
-| **Outbound PII / Secret DLP** | `src/redact.ts` | Recursively masks emails, Indian phone numbers, and API keys (`sb_secret_`, `sk-`, `gsk_`, `AIza`, `Bearer`) *before* tool output returns to the LLM. |
+| **Cite-Before-Act Policy** | `src/policy.ts` | Pure deterministic engine verifies real orders exist, blocks double-refunds, demands valid `policyRef` codes, blocks `delete_customer`, and catches runaway loops (`>6 calls / 10s`, including duplicate pending retries). |
+| **Atomic Spend Cap & Replay Lock** | `supabase/migrations/001_initial_schema.sql`, `002_midnight_cap_and_audit_fixes.sql` | Postgres `approve_and_execute_refund()` uses `FOR UPDATE` row locks so parallel refunds cannot race past `₹5,000`, double-tapping Approve cannot double-refund, and the daily cap auto-resets at IST midnight. |
+| **Human-in-the-Loop (HITL)** | `src/telegram.ts` | Inline Telegram buttons locked strictly to `TELEGRAM_ALLOWED_USER_ID`, 2-minute expiry TTL, HTML-escaped payloads, fail-closed error cleanup, and instant button removal after decision. |
+| **Outbound PII / Secret DLP** | `src/redact.ts`, `src/db.ts` | Recursively masks emails, Indian phone numbers, and API keys (`sb_secret_`, `sk-`, `gsk_`, `AIza`, `Bearer`) in tool replies, audit logs, and persisted `approval_requests.reason`. |
 | **Fail-Closed Kill-Switch** | `src/db.ts`, `src/server.ts` | Severe attacks lock all tool calls (including reads). Resetting requires timing-safe `ADMIN_RESET_TOKEN` header (never hardcoded in browser JS). |
 | **Least-Privilege RLS** | `supabase/migrations/001_initial_schema.sql` | Browser uses only the public `sb_publishable_...` key with read-only RLS. `orders` table (emails) has **no** public read policy. |
 
@@ -57,10 +57,11 @@ safe-agent-ops-gateway/
 │   ├── server.ts         # Express gateway API + auth + enum demo route
 │   ├── mcp-server.ts     # Official @modelcontextprotocol/sdk stdio server
 │   ├── agent.ts          # Demo Groq AI support agent (zero DB keys!)
-│   ├── test-suite.ts     # 33-test automated security & concurrency suite
+│   ├── test-suite.ts     # 36-test automated security & concurrency suite
 │   └── test-race.ts      # Standalone Postgres FOR UPDATE race-condition proof
 ├── supabase/migrations/
-│   └── 001_initial_schema.sql
+│   ├── 001_initial_schema.sql
+│   └── 002_midnight_cap_and_audit_fixes.sql
 └── dashboard/            # Vite + React + TypeScript + Lucide + Supabase Realtime
 ```
 
@@ -75,14 +76,17 @@ cp .env.example .env
 # TELEGRAM_ALLOWED_USER_ID, GROQ_API_KEY, ADMIN_RESET_TOKEN, AGENT_API_TOKEN
 ```
 
-### 2. Apply Database Schema
-Run `supabase/migrations/001_initial_schema.sql` in your Supabase SQL editor.
+### 2. Apply Database Migrations (in order)
+Run both SQL files in your Supabase SQL editor:
+1. `supabase/migrations/001_initial_schema.sql`
+2. `supabase/migrations/002_midnight_cap_and_audit_fixes.sql` *(adds IST midnight `spend_date` auto-reset & `AMOUNT_EXCEEDS_ORDER` audit logging)*
 
 ### 3. Install & Start
 ```bash
 # Backend gateway + Telegram bot
 npm install
 npm run server          # http://localhost:3000
+# (To use dashboard Attack Simulator buttons locally, set ENABLE_DEMO_SCENARIOS=true in .env)
 
 # Live dark-mode dashboard (new terminal)
 cd dashboard
@@ -114,7 +118,7 @@ npm run agent -- "Where is my order ORD-105?"
 
 ```bash
 npm run typecheck   # Strict TypeScript check
-npm test            # 33 tests: Zod, Policy, DLP, Express auth, live Postgres races
+npm test            # 36 tests: Zod, Policy, DLP, Express auth, live Postgres races & redaction
 npm run test:race   # Standalone double-tap & concurrent spend-cap proof
 ```
 

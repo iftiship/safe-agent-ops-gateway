@@ -6,6 +6,7 @@ import {
   getSupabaseClient,
   rejectApprovalRequestInDb,
 } from "./db.js";
+import { handleToolCall } from "./gateway.js";
 import {
   createInitialGatewayState,
   evaluateToolCall,
@@ -270,13 +271,35 @@ async function runHttpTests(): Promise<void> {
       assert.equal(res.status, 401);
     });
 
-    await test("rejects arbitrary scenario on /api/demo/scenario", async () => {
-      const res = await fetch(`${base}/api/demo/scenario`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ scenario: "drop_tables", amount: 99999 }),
-      });
-      assert.equal(res.status, 400);
+    await test("blocks /api/demo/scenario by default (fails closed without ENABLE_DEMO_SCENARIOS=true)", async () => {
+      const prev = process.env.ENABLE_DEMO_SCENARIOS;
+      delete process.env.ENABLE_DEMO_SCENARIOS;
+      try {
+        const res = await fetch(`${base}/api/demo/scenario`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ scenario: "allow" }),
+        });
+        assert.equal(res.status, 403);
+      } finally {
+        if (prev !== undefined) process.env.ENABLE_DEMO_SCENARIOS = prev;
+      }
+    });
+
+    await test("rejects arbitrary scenario on /api/demo/scenario when enabled", async () => {
+      const prev = process.env.ENABLE_DEMO_SCENARIOS;
+      process.env.ENABLE_DEMO_SCENARIOS = "true";
+      try {
+        const res = await fetch(`${base}/api/demo/scenario`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ scenario: "drop_tables", amount: 99999 }),
+        });
+        assert.equal(res.status, 400);
+      } finally {
+        if (prev === undefined) delete process.env.ENABLE_DEMO_SCENARIOS;
+        else process.env.ENABLE_DEMO_SCENARIOS = prev;
+      }
     });
 
     await test("rejects missing x-admin-token on /api/kill-switch/reset", async () => {
@@ -337,6 +360,50 @@ async function runSupabaseTests(): Promise<void> {
         status: "DELIVERED",
       }))
     );
+
+    await test("masks PII & secrets inside persisted approval_requests.reason", async () => {
+      const dirty = await createApprovalRequestInDb({
+        orderId: "ORD-801",
+        amount: 500,
+        reason: "Contact meera@example.com or +91 98765 43210 key gsk_testsecretkey12345678",
+        policyRef: "DAMAGED_ON_ARRIVAL",
+        ttlSeconds: 120,
+      });
+      approvalIds.push(dirty.id);
+      assert.equal(dirty.reason.includes("meera@example.com"), false, "Raw email stored!");
+      assert.equal(dirty.reason.includes("m***@example.com"), true, "Masked email missing!");
+      assert.equal(dirty.reason.includes("98765"), false, "Raw phone stored!");
+      assert.equal(dirty.reason.includes("gsk_testsecretkey12345678"), false, "Raw secret stored!");
+    });
+
+    await test("logs duplicate pending refund requests so loop detector counts them", async () => {
+      const marker = `dup-loop-${Date.now()}`;
+      const r1 = await handleToolCall({
+        tool: "refund_order",
+        args: { orderId: "ORD-802", amount: 300, reason: `First ${marker}`, policyRef: "WRONG_SIZE" },
+      });
+      assert.equal(r1.status, "PENDING_APPROVAL");
+      if (r1.status === "PENDING_APPROVAL") approvalIds.push(r1.approval.id);
+
+      const r2 = await handleToolCall({
+        tool: "refund_order",
+        args: { orderId: "ORD-802", amount: 300, reason: `Retry ${marker}`, policyRef: "WRONG_SIZE" },
+      });
+      assert.equal(r2.status, "PENDING_APPROVAL");
+      if (r1.status === "PENDING_APPROVAL" && r2.status === "PENDING_APPROVAL") {
+        assert.equal(r2.approval.id, r1.approval.id);
+      }
+
+      const { data: dupLogs, error } = await supabase
+        .from("audit_logs")
+        .select("id, verdict, reason")
+        .eq("tool", "refund_order")
+        .eq("verdict", "PAUSE")
+        .ilike("reason", "%Duplicate refund request%ORD-802%")
+        .limit(1);
+      assert.ifError(error);
+      assert.equal((dupLogs?.length ?? 0) >= 1, true, "Duplicate pending call was not logged!");
+    });
 
     await test("blocks expired approval and marks row EXPIRED", async () => {
       const req = await createApprovalRequestInDb({
