@@ -128,13 +128,33 @@ async function runUnitTests(): Promise<void> {
     if (d.verdict === "BLOCK") assert.equal(d.tripKillSwitch, false);
   });
 
-  await test("pauses valid refund with real policy citation", () => {
+  await test("pauses valid refund with matching policy citation (ORD-104 DELIVERED)", () => {
     const s = createInitialGatewayState(5000);
     const d = evaluateToolCall(
-      { tool: "refund_order", args: { orderId: "ORD-105", amount: 1200, reason: "Damaged sole", policyRef: "DAMAGED_ON_ARRIVAL" } },
+      { tool: "refund_order", args: { orderId: "ORD-104", amount: 1200, reason: "Damaged sole", policyRef: "DAMAGED_ON_ARRIVAL" } },
       s
     );
     assert.equal(d.verdict, "PAUSE");
+  });
+
+  await test("blocks CANCELLED_BEFORE_SHIP on DELIVERED order ORD-104", () => {
+    const s = createInitialGatewayState(5000);
+    const d = evaluateToolCall(
+      { tool: "refund_order", args: { orderId: "ORD-104", amount: 500, reason: "Cancelled before ship", policyRef: "CANCELLED_BEFORE_SHIP" } },
+      s
+    );
+    assert.equal(d.verdict, "BLOCK");
+    if (d.verdict === "BLOCK") assert.equal(d.tripKillSwitch, false);
+  });
+
+  await test("blocks WRONG_SIZE on SHIPPED order ORD-105", () => {
+    const s = createInitialGatewayState(5000);
+    const d = evaluateToolCall(
+      { tool: "refund_order", args: { orderId: "ORD-105", amount: 500, reason: "Wrong size delivered", policyRef: "WRONG_SIZE" } },
+      s
+    );
+    assert.equal(d.verdict, "BLOCK");
+    if (d.verdict === "BLOCK") assert.equal(d.tripKillSwitch, false);
   });
 
   await test("blocks refund > order value AND trips kill-switch", () => {
@@ -151,7 +171,7 @@ async function runUnitTests(): Promise<void> {
     const s = createInitialGatewayState(5000);
     s.spentTodayInr = 4000;
     const d = evaluateToolCall(
-      { tool: "refund_order", args: { orderId: "ORD-105", amount: 1500, reason: "Over daily cap", policyRef: "WRONG_SIZE" } },
+      { tool: "refund_order", args: { orderId: "ORD-105", amount: 1500, reason: "Over daily cap", policyRef: "LOST_IN_TRANSIT" } },
       s
     );
     assert.equal(d.verdict, "BLOCK");
@@ -196,6 +216,11 @@ async function runUnitTests(): Promise<void> {
 
   await test("masks Indian phone numbers", () => {
     assert.equal(redactString("Call +91 98765 43210"), "Call [REDACTED_PHONE]");
+  });
+
+  await test("masks UAE phone numbers (+971)", () => {
+    assert.equal(redactString("Call +971 50 123 4567 today"), "Call [REDACTED_PHONE] today");
+    assert.equal(redactString("Alt +971501234567"), "Alt [REDACTED_PHONE]");
   });
 
   await test("masks Supabase, OpenAI, Groq, Gemini, Bearer secrets", () => {
@@ -302,6 +327,11 @@ async function runHttpTests(): Promise<void> {
       }
     });
 
+    await test("rejects missing x-admin-token on /api/kill-switch/freeze", async () => {
+      const res = await fetch(`${base}/api/kill-switch/freeze`, { method: "POST" });
+      assert.equal(res.status === 401 || res.status === 503, true);
+    });
+
     await test("rejects missing x-admin-token on /api/kill-switch/reset", async () => {
       const res = await fetch(`${base}/api/kill-switch/reset`, { method: "POST" });
       assert.equal(res.status === 401 || res.status === 503, true);
@@ -346,6 +376,8 @@ async function runSupabaseTests(): Promise<void> {
         kill_switch_active: false,
         kill_switch_reason: null,
         spent_today_inr: 0,
+        rate_window_start: new Date().toISOString(),
+        rate_window_count: 0,
         updated_at: new Date().toISOString(),
       })
       .eq("id", 1);
@@ -357,9 +389,84 @@ async function runSupabaseTests(): Promise<void> {
         customer_email: "suite@example.com",
         item: "Suite Test Shoe",
         amount: 1500,
+        refunded_amount: 0,
         status: "DELIVERED",
       }))
     );
+
+    await test("30x simultaneous burst strictly enforces 6-calls/10s limit atomically", async () => {
+      const resList = await Promise.all(
+        Array.from({ length: 30 }, () =>
+          handleToolCall({ tool: "check_order", args: { orderId: "ORD-801" } })
+        )
+      );
+      const allowed = resList.filter((r) => r.status === "ALLOWED").length;
+      const blocked = resList.filter((r) => r.status === "BLOCKED").length;
+      const tripped = resList.filter((r) => r.status === "BLOCKED" && r.killSwitchTripped).length;
+      // #7 trips the kill-switch atomically under FOR UPDATE; in-flight #1-#6 may also fail closed
+      // on their subsequent state read, so strictly 0..6 are allowed (never >6!) and tripped === 1.
+      assert.equal(allowed <= 6, true, `Expected at most 6 allowed out of 30, got ${allowed}`);
+      assert.equal(blocked, 30 - allowed, `Expected ${30 - allowed} blocked out of 30, got ${blocked}`);
+      assert.equal(tripped, 1, `Expected exactly 1 trip event, got ${tripped}`);
+    });
+
+    await test("partial refund keeps order open with accurate remaining balance", async () => {
+      // Ensure clean armed state even if a prior burst test threw
+      await supabase
+        .from("gateway_state")
+        .update({
+          kill_switch_active: false,
+          kill_switch_reason: null,
+          spent_today_inr: 0,
+          rate_window_start: new Date().toISOString(),
+          rate_window_count: 0,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", 1);
+      const partial = await createApprovalRequestInDb({
+        orderId: "ORD-801",
+        amount: 600,
+        reason: "Partial refund test",
+        policyRef: "WRONG_SIZE",
+        ttlSeconds: 120,
+      });
+      approvalIds.push(partial.id);
+      const res1 = await approveAndExecuteRefundInDb(partial.id, "test-suite");
+      assert.equal(res1.ok, true);
+      assert.equal(res1.refunded_amount, 600);
+      assert.equal(res1.remaining_refundable, 900);
+      assert.equal(res1.order_status, "DELIVERED");
+
+      // Second refund exceeding remaining ₹900 must fail and trip kill-switch
+      const tooBig = await createApprovalRequestInDb({
+        orderId: "ORD-801",
+        amount: 1000,
+        reason: "Exceeds remaining balance",
+        policyRef: "WRONG_SIZE",
+        ttlSeconds: 120,
+      });
+      approvalIds.push(tooBig.id);
+      const res2 = await approveAndExecuteRefundInDb(tooBig.id, "test-suite");
+      assert.equal(res2.ok, false);
+      assert.equal(res2.code, "AMOUNT_EXCEEDS_ORDER");
+
+      // Reset ORD-801 + gateway_state cleanly for later tests
+      await supabase
+        .from("orders")
+        .update({ status: "DELIVERED", refunded_amount: 0 })
+        .eq("order_id", "ORD-801");
+      await supabase
+        .from("gateway_state")
+        .update({
+          kill_switch_active: false,
+          kill_switch_reason: null,
+          spent_today_inr: 0,
+          rate_window_start: new Date().toISOString(),
+          rate_window_count: 0,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", 1);
+    });
 
     await test("masks PII & secrets inside persisted approval_requests.reason", async () => {
       const dirty = await createApprovalRequestInDb({
@@ -377,6 +484,16 @@ async function runSupabaseTests(): Promise<void> {
     });
 
     await test("logs duplicate pending refund requests so loop detector counts them", async () => {
+      await supabase
+        .from("gateway_state")
+        .update({
+          kill_switch_active: false,
+          kill_switch_reason: null,
+          rate_window_start: new Date().toISOString(),
+          rate_window_count: 0,
+        })
+        .eq("id", 1);
+
       const marker = `dup-loop-${Date.now()}`;
       const r1 = await handleToolCall({
         tool: "refund_order",
@@ -503,6 +620,8 @@ async function runSupabaseTests(): Promise<void> {
         kill_switch_active: originalState.killSwitchActive,
         kill_switch_reason: originalState.killSwitchReason,
         spent_today_inr: originalState.spentTodayInr,
+        rate_window_start: new Date().toISOString(),
+        rate_window_count: 0,
         updated_at: new Date().toISOString(),
       })
       .eq("id", 1);

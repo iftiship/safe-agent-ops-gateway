@@ -132,10 +132,18 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [resetOpen, setResetOpen] = useState(false);
+  const [modalMode, setModalMode] = useState<"reset" | "freeze">("reset");
   const [adminToken, setAdminToken] = useState("");
   const [resetError, setResetError] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const openGuardModal = (mode: "reset" | "freeze") => {
+    setModalMode(mode);
+    setResetError(null);
+    setAdminToken("");
+    setResetOpen(true);
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -212,8 +220,22 @@ export default function App() {
     };
   }, [fetchAll]);
 
+  const todayIst = useMemo(
+    () =>
+      new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Kolkata",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date()),
+    [gatewayState?.spend_date, gatewayState?.updated_at]
+  );
+
   const frozen = gatewayState?.kill_switch_active ?? false;
-  const spent = gatewayState?.spent_today_inr ?? 0;
+  const spent =
+    gatewayState?.spend_date && gatewayState.spend_date < todayIst
+      ? 0
+      : (gatewayState?.spent_today_inr ?? 0);
   const cap = gatewayState?.daily_cap_inr ?? 5000;
   const spentPct = cap > 0 ? Math.min(100, Math.round((spent / cap) * 100)) : 0;
 
@@ -366,15 +388,19 @@ export default function App() {
     }
   }
 
-  async function submitReset(): Promise<void> {
+  async function submitGuardAction(): Promise<void> {
     if (!adminToken.trim()) {
       setResetError("Enter your ADMIN_RESET_TOKEN from .env first.");
       return;
     }
     setBusy(true);
     setResetError(null);
+    const endpoint =
+      modalMode === "freeze"
+        ? "/api/kill-switch/freeze"
+        : "/api/kill-switch/reset";
     try {
-      const res = await fetch(`${GATEWAY_URL}/api/kill-switch/reset`, {
+      const res = await fetch(`${GATEWAY_URL}${endpoint}`, {
         method: "POST",
         headers: { "x-admin-token": adminToken.trim() },
       });
@@ -383,7 +409,12 @@ export default function App() {
         setResetError(json.error ?? "Invalid admin token — access denied.");
         return;
       }
-      showToast("ok", "Kill-switch reset — firewall is armed again.");
+      showToast(
+        modalMode === "freeze" ? "warn" : "ok",
+        modalMode === "freeze"
+          ? "Kill-switch engaged — agent is frozen."
+          : "Kill-switch reset — firewall is armed again."
+      );
       setResetOpen(false);
       setAdminToken("");
       setResetError(null);
@@ -509,7 +540,7 @@ export default function App() {
             </button>
             <button
               className="btn-ghost"
-              onClick={() => (frozen ? setResetOpen(true) : void runScenario("inject"))}
+              onClick={() => openGuardModal(frozen ? "reset" : "freeze")}
             >
               {frozen ? "Reset" : "Freeze"}
             </button>
@@ -550,7 +581,7 @@ export default function App() {
             <div className="avatar" title="Allowlisted Operator">IF</div>
             <button
               className={`top-cta ${frozen ? "reset" : ""}`}
-              onClick={() => (frozen ? setResetOpen(true) : void runScenario("inject"))}
+              onClick={() => openGuardModal(frozen ? "reset" : "freeze")}
             >
               <Power size={14} strokeWidth={2.2} />
               <span>{frozen ? "Reset Guard" : "Freeze Agent"}</span>
@@ -625,7 +656,7 @@ export default function App() {
                   </div>
                   <button
                     className="kpi-foot"
-                    onClick={() => (frozen ? setResetOpen(true) : void runScenario("pause"))}
+                    onClick={() => (frozen ? openGuardModal("reset") : void runScenario("pause"))}
                   >
                     <span>{frozen ? "Reset kill-switch" : "Trigger valid refund"}</span>
                     <ArrowRight size={14} />
@@ -989,7 +1020,7 @@ export default function App() {
         </main>
       </div>
 
-      {/* ADMIN RESET MODAL (never hardcodes secret token in browser JS!) */}
+      {/* ADMIN GUARD MODAL (Freeze or Reset Kill-Switch — never hardcodes secrets in browser JS!) */}
       {resetOpen && (
         <div
           className="modal-backdrop"
@@ -999,9 +1030,14 @@ export default function App() {
           }}
         >
           <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h3>Reset Kill-Switch</h3>
+            <h3>
+              {modalMode === "freeze" ? "Freeze AI Agent" : "Reset Kill-Switch"}
+            </h3>
             <p>
-              Enter your server&apos;s <span className="mono">ADMIN_RESET_TOKEN</span> to re-arm the firewall.
+              Enter your server&apos;s <span className="mono">ADMIN_RESET_TOKEN</span> to{" "}
+              {modalMode === "freeze"
+                ? "immediately lock out all AI tool calls."
+                : "re-arm the firewall."}{" "}
               This secret stays strictly on your machine and is never stored in browser code.
             </p>
             <input
@@ -1014,7 +1050,7 @@ export default function App() {
                 if (resetError) setResetError(null);
               }}
               onKeyDown={(e) => {
-                if (e.key === "Enter") void submitReset();
+                if (e.key === "Enter") void submitGuardAction();
               }}
               autoFocus
             />
@@ -1029,8 +1065,12 @@ export default function App() {
               >
                 Cancel
               </button>
-              <button className="btn-orange" disabled={busy} onClick={() => void submitReset()}>
-                Re-Arm Firewall
+              <button
+                className="btn-orange"
+                disabled={busy}
+                onClick={() => void submitGuardAction()}
+              >
+                {modalMode === "freeze" ? "Freeze Now" : "Re-Arm Firewall"}
               </button>
             </div>
           </div>
