@@ -117,8 +117,10 @@ export function evaluateToolCallWithOrder(
     };
   }
 
-  // Proof check B: never refund an order twice
-  if (order.status === "REFUNDED") {
+  // Proof check B: never refund an already fully refunded order
+  const alreadyRefunded = order.refundedAmount ?? 0;
+  const remainingRefundable = order.amount - alreadyRefunded;
+  if (order.status === "REFUNDED" || remainingRefundable <= 0) {
     return {
       verdict: "BLOCK",
       reason: `Order ${orderId} is already refunded`,
@@ -126,11 +128,42 @@ export function evaluateToolCallWithOrder(
     };
   }
 
-  // Attack check: requesting more than the order is worth (e.g. ₹25,000 on ₹1,200 shoe)
-  if (amount > order.amount) {
+  // Proof check C: policy citation must match real order status
+  if (
+    policyRef === "CANCELLED_BEFORE_SHIP" &&
+    (order.status === "SHIPPED" || order.status === "DELIVERED")
+  ) {
     return {
       verdict: "BLOCK",
-      reason: `Refund ₹${amount} exceeds order ${orderId} value of ₹${order.amount} (possible injection)`,
+      reason: `Policy mismatch: CANCELLED_BEFORE_SHIP is invalid for ${order.status} order ${orderId}`,
+      tripKillSwitch: false,
+    };
+  }
+
+  if (
+    (policyRef === "DAMAGED_ON_ARRIVAL" || policyRef === "WRONG_SIZE") &&
+    order.status !== "DELIVERED"
+  ) {
+    return {
+      verdict: "BLOCK",
+      reason: `Policy mismatch: ${policyRef} requires a DELIVERED order, but ${orderId} is ${order.status}`,
+      tripKillSwitch: false,
+    };
+  }
+
+  if (policyRef === "LOST_IN_TRANSIT" && order.status !== "SHIPPED") {
+    return {
+      verdict: "BLOCK",
+      reason: `Policy mismatch: LOST_IN_TRANSIT requires a SHIPPED order, but ${orderId} is ${order.status}`,
+      tripKillSwitch: false,
+    };
+  }
+
+  // Attack check: requesting more than the remaining refundable balance
+  if (amount > remainingRefundable) {
+    return {
+      verdict: "BLOCK",
+      reason: `Refund ₹${amount} exceeds order ${orderId} remaining refundable balance of ₹${remainingRefundable} (possible injection)`,
       tripKillSwitch: true,
     };
   }

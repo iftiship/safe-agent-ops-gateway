@@ -1,16 +1,17 @@
 import {
+  checkAndRecordRateLimitInDb,
   createApprovalRequestInDb,
   expireApprovalRequestInDb,
   findActivePendingApprovalForOrder,
   getGatewayStateFromDb,
   getOrderFromDb,
-  getRecentCallTimestampsFromDb,
   logAuditEventInDb,
   tripKillSwitchInDb,
   type DbApprovalRequest,
 } from "./db.js";
 import {
   evaluateToolCallWithOrder,
+  MAX_CALLS_PER_WINDOW,
   RATE_WINDOW_MS,
 } from "./policy.js";
 import { redactString, redactValue } from "./redact.js";
@@ -84,16 +85,49 @@ export async function handleToolCall(
   const call = parsed.data;
   const nowMs = Date.now();
 
-  // Layer 2: Fetch real DB state, persistent rate-limit window & target order in parallel
-  const [dbState, recentCallTimestamps, order] = await Promise.all([
+  // Layer 2A: Atomic DB kill-switch + rate-limit gate (FOR UPDATE row lock).
+  // Even 30 concurrent requests in the exact same millisecond are serialized cleanly.
+  const rateCheck = await checkAndRecordRateLimitInDb(
+    MAX_CALLS_PER_WINDOW,
+    RATE_WINDOW_MS
+  );
+  if (!rateCheck.allowed) {
+    const reason = rateCheck.reason ?? "Blocked by gateway rate limit";
+    const tripped = rateCheck.trip_kill_switch;
+
+    await logAuditEventInDb({
+      tool: call.tool,
+      verdict: "BLOCK",
+      reason,
+      payload: redactValue(call.args),
+      tripKillSwitch: tripped,
+    });
+
+    if (tripped && options.onKillSwitchTripped) {
+      try {
+        await options.onKillSwitchTripped(reason);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error("[TELEGRAM ALERT ERROR]", msg);
+      }
+    }
+
+    return {
+      status: "BLOCKED",
+      reason,
+      killSwitchTripped: tripped,
+    };
+  }
+
+  // Layer 2B: Fetch real DB state & target order in parallel
+  const [dbState, order] = await Promise.all([
     getGatewayStateFromDb(),
-    getRecentCallTimestampsFromDb(RATE_WINDOW_MS),
     call.tool === "check_order" || call.tool === "refund_order"
       ? getOrderFromDb(call.args.orderId)
       : Promise.resolve(null),
   ]);
 
-  // Layer 3: Run pure deterministic policy engine (100% stateless across restarts!)
+  // Layer 3: Run pure deterministic policy engine (rate limit already enforced atomically above)
   const decision = evaluateToolCallWithOrder(
     call,
     {
@@ -101,7 +135,7 @@ export async function handleToolCall(
       killSwitchReason: dbState.killSwitchReason,
       dailyCapInr: dbState.dailyCapInr,
       spentTodayInr: dbState.spentTodayInr,
-      recentCallTimestamps,
+      recentCallTimestamps: [],
     },
     order,
     nowMs
@@ -114,6 +148,8 @@ export async function handleToolCall(
           orderId: order.orderId,
           item: order.item,
           amount: order.amount,
+          refundedAmount: order.refundedAmount ?? 0,
+          remainingRefundable: order.amount - (order.refundedAmount ?? 0),
           status: order.status,
           customerEmail: order.customerEmail,
         })

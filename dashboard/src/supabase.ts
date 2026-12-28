@@ -23,6 +23,7 @@ export interface GatewayStateRow {
   kill_switch_reason: string | null;
   daily_cap_inr: number;
   spent_today_inr: number;
+  spend_date?: string;
   updated_at: string;
 }
 

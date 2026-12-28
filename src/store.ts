@@ -6,6 +6,7 @@ export interface Order {
   customerEmail: string;
   item: string;
   amount: number; // in INR (₹)
+  refundedAmount?: number; // cumulative refunded amount in INR (₹)
   status: OrderStatus;
 }
 
@@ -44,6 +45,7 @@ const orders = new Map<string, Order>([
       customerEmail: "rohan@example.com",
       item: "Puma RS-X",
       amount: 2200,
+      refundedAmount: 2200,
       status: "REFUNDED",
     },
   ],

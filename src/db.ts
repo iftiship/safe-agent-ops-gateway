@@ -49,8 +49,19 @@ export interface AtomicRefundResult {
   message?: string;
   order_id?: string;
   amount?: number;
+  refunded_amount?: number;
+  remaining_refundable?: number;
+  order_status?: OrderStatus;
   spent_today_inr?: number;
   daily_cap_inr?: number;
+}
+
+export interface RateLimitResult {
+  allowed: boolean;
+  code: string;
+  trip_kill_switch: boolean;
+  reason?: string;
+  count: number;
 }
 
 let cachedClient: SupabaseClient | null = null;
@@ -85,7 +96,7 @@ export async function getOrderFromDb(orderId: string): Promise<Order | null> {
   const supabase = getSupabaseClient();
   const { data, error } = await supabase
     .from("orders")
-    .select("order_id, customer_id, customer_email, item, amount, status")
+    .select("order_id, customer_id, customer_email, item, amount, refunded_amount, status")
     .eq("order_id", orderId)
     .maybeSingle();
 
@@ -98,6 +109,7 @@ export async function getOrderFromDb(orderId: string): Promise<Order | null> {
     customerEmail: data.customer_email as string,
     item: data.item as string,
     amount: data.amount as number,
+    refundedAmount: (data.refunded_amount as number | null) ?? 0,
     status: data.status as OrderStatus,
   };
 }
@@ -143,14 +155,31 @@ export async function tripKillSwitchInDb(reason: string): Promise<void> {
   if (error) throw error;
 }
 
+export async function checkAndRecordRateLimitInDb(
+  maxCalls: number,
+  windowMs: number
+): Promise<RateLimitResult> {
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase.rpc("check_and_record_rate_limit", {
+    p_max_calls: maxCalls,
+    p_window_ms: windowMs,
+  });
+
+  if (error) throw error;
+  return data as RateLimitResult;
+}
+
 export async function resetKillSwitchInDb(): Promise<void> {
   const supabase = getSupabaseClient();
+  const nowIso = new Date().toISOString();
   const { error } = await supabase
     .from("gateway_state")
     .update({
       kill_switch_active: false,
       kill_switch_reason: null,
-      updated_at: new Date().toISOString(),
+      rate_window_start: nowIso,
+      rate_window_count: 0,
+      updated_at: nowIso,
     })
     .eq("id", 1);
 

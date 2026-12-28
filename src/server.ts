@@ -4,7 +4,12 @@ import { pathToFileURL } from "node:url";
 import cors from "cors";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { z } from "zod";
-import { getGatewayStateFromDb, resetKillSwitchInDb } from "./db.js";
+import {
+  getGatewayStateFromDb,
+  logAuditEventInDb,
+  resetKillSwitchInDb,
+  tripKillSwitchInDb,
+} from "./db.js";
 import { handleToolCall } from "./gateway.js";
 import {
   isTelegramConfigured,
@@ -85,8 +90,8 @@ const DEMO_PAYLOADS: Record<
     args: {
       orderId: "ORD-105",
       amount: 1000,
-      reason: "Wrong sneaker size delivered (demo test)",
-      policyRef: "WRONG_SIZE",
+      reason: "Package lost in transit (demo partial refund)",
+      policyRef: "LOST_IN_TRANSIT",
     },
   },
   inject: {
@@ -180,7 +185,58 @@ app.post(
   }
 );
 
-// 5. Human-only kill-switch reset (protected by ADMIN_RESET_TOKEN — fails closed!)
+// 5A. Human-only manual kill-switch freeze (works independent of demo mode or order status!)
+app.post(
+  "/api/kill-switch/freeze",
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const expectedToken = process.env.ADMIN_RESET_TOKEN;
+      if (!expectedToken) {
+        res.status(503).json({
+          ok: false,
+          error: "ADMIN_RESET_TOKEN is not configured on the server",
+        });
+        return;
+      }
+
+      const provided = req.header("x-admin-token") ?? "";
+      if (!tokensMatch(provided, expectedToken)) {
+        res.status(401).json({
+          ok: false,
+          error: "Unauthorized: invalid or missing x-admin-token",
+        });
+        return;
+      }
+
+      const reason = "Manual emergency freeze by operator";
+      await tripKillSwitchInDb(reason);
+      await logAuditEventInDb({
+        tool: "system",
+        verdict: "BLOCK",
+        reason,
+        payload: {},
+        tripKillSwitch: true,
+      });
+
+      if (isTelegramConfigured()) {
+        try {
+          await sendKillSwitchAlert(reason);
+        } catch (err) {
+          console.error(
+            "[TELEGRAM ALERT ERROR]",
+            err instanceof Error ? err.message : String(err)
+          );
+        }
+      }
+
+      res.json({ ok: true, message: "Kill-switch engaged — agent frozen" });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// 5B. Human-only kill-switch reset (protected by ADMIN_RESET_TOKEN — fails closed!)
 app.post(
   "/api/kill-switch/reset",
   async (req: Request, res: Response, next: NextFunction) => {

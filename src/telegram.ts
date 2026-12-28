@@ -232,6 +232,12 @@ export function startTelegramPolling(): () => void {
               await handleCallbackQuery(update.callback_query);
             }
           }
+        } else if (!res.ok) {
+          console.error(
+            "[TELEGRAM POLL API ERROR]",
+            res.description ?? "unknown Telegram API error"
+          );
+          await new Promise((r) => setTimeout(r, 3000));
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);

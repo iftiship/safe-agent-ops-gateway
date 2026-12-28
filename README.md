@@ -33,11 +33,11 @@ flowchart LR
 |---|---|---|
 | **Zero-Trust Agent Auth** | `src/server.ts` | Timing-safe `AGENT_API_TOKEN` Bearer check on `POST /api/tool-call`. Dashboard demo route (`POST /api/demo/scenario`) fails closed (`403`) unless `ENABLE_DEMO_SCENARIOS=true`. |
 | **Strict Schema Guard** | `src/schemas.ts` | Zod `.strict()` rejects negative/float amounts, SQL-injection strings, unknown tools, and sneaky injected fields (`overrideCap: true`). |
-| **Cite-Before-Act Policy** | `src/policy.ts` | Pure deterministic engine verifies real orders exist, blocks double-refunds, demands valid `policyRef` codes, blocks `delete_customer`, and catches runaway loops (`>6 calls / 10s`, including duplicate pending retries). |
-| **Atomic Spend Cap & Replay Lock** | `supabase/migrations/001_initial_schema.sql`, `002_midnight_cap_and_audit_fixes.sql` | Postgres `approve_and_execute_refund()` uses `FOR UPDATE` row locks so parallel refunds cannot race past `₹5,000`, double-tapping Approve cannot double-refund, and the daily cap auto-resets at IST midnight. |
-| **Human-in-the-Loop (HITL)** | `src/telegram.ts` | Inline Telegram buttons locked strictly to `TELEGRAM_ALLOWED_USER_ID`, 2-minute expiry TTL, HTML-escaped payloads, fail-closed error cleanup, and instant button removal after decision. |
-| **Outbound PII / Secret DLP** | `src/redact.ts`, `src/db.ts` | Recursively masks emails, Indian phone numbers, and API keys (`sb_secret_`, `sk-`, `gsk_`, `AIza`, `Bearer`) in tool replies, audit logs, and persisted `approval_requests.reason`. |
-| **Fail-Closed Kill-Switch** | `src/db.ts`, `src/server.ts` | Severe attacks lock all tool calls (including reads). Resetting requires timing-safe `ADMIN_RESET_TOKEN` header (never hardcoded in browser JS). |
+| **Cite-Before-Act Policy** | `src/policy.ts` | Pure deterministic engine verifies real orders exist, checks `policyRef` matches order status, blocks double-refunds, supports partial refund balances, blocks `delete_customer`, and catches runaway loops (`>6 calls / 10s`). |
+| **Atomic Spend Cap, Rate Limit & Partial Refunds** | `supabase/migrations/001`–`003` | Postgres `FOR UPDATE` row locks prevent race conditions past `₹5,000`, strictly serialize 30× bursts at `6 calls / 10s`, prevent double-tap replays, track `refunded_amount` for partial refunds, and auto-reset daily spend at IST midnight. |
+| **Human-in-the-Loop (HITL)** | `src/telegram.ts` | Inline Telegram buttons locked strictly to `TELEGRAM_ALLOWED_USER_ID`, 2-minute expiry TTL, HTML-escaped payloads, fail-closed error cleanup, polling backoff on API errors, and instant button removal after decision. |
+| **Outbound PII / Secret DLP** | `src/redact.ts`, `src/db.ts` | Recursively masks emails, Indian (`+91`) & UAE (`+971`) phone numbers, and API keys (`sb_secret_`, `sk-`, `gsk_`, `AIza`, `Bearer`) in tool replies, audit logs, and persisted `approval_requests.reason`. |
+| **Fail-Closed Kill-Switch** | `src/db.ts`, `src/server.ts` | Severe attacks (or manual `POST /api/kill-switch/freeze`) lock all tool calls (including reads). Both freeze & reset require timing-safe `ADMIN_RESET_TOKEN` header (never hardcoded in browser JS). |
 | **Least-Privilege RLS** | `supabase/migrations/001_initial_schema.sql` | Browser uses only the public `sb_publishable_...` key with read-only RLS. `orders` table (emails) has **no** public read policy. |
 
 ---
@@ -57,11 +57,12 @@ safe-agent-ops-gateway/
 │   ├── server.ts         # Express gateway API + auth + enum demo route
 │   ├── mcp-server.ts     # Official @modelcontextprotocol/sdk stdio server
 │   ├── agent.ts          # Demo Groq AI support agent (zero DB keys!)
-│   ├── test-suite.ts     # 36-test automated security & concurrency suite
+│   ├── test-suite.ts     # 42-test automated security & concurrency suite
 │   └── test-race.ts      # Standalone Postgres FOR UPDATE race-condition proof
 ├── supabase/migrations/
 │   ├── 001_initial_schema.sql
-│   └── 002_midnight_cap_and_audit_fixes.sql
+│   ├── 002_midnight_cap_and_audit_fixes.sql
+│   └── 003_atomic_rate_limit_and_partial_refunds.sql
 └── dashboard/            # Vite + React + TypeScript + Lucide + Supabase Realtime
 ```
 
@@ -77,9 +78,10 @@ cp .env.example .env
 ```
 
 ### 2. Apply Database Migrations (in order)
-Run both SQL files in your Supabase SQL editor:
+Run all three SQL files in your Supabase SQL editor:
 1. `supabase/migrations/001_initial_schema.sql`
 2. `supabase/migrations/002_midnight_cap_and_audit_fixes.sql` *(adds IST midnight `spend_date` auto-reset & `AMOUNT_EXCEEDS_ORDER` audit logging)*
+3. `supabase/migrations/003_atomic_rate_limit_and_partial_refunds.sql` *(adds atomic `check_and_record_rate_limit()` RPC & `orders.refunded_amount` partial refunds)*
 
 ### 3. Install & Start
 ```bash
@@ -118,7 +120,7 @@ npm run agent -- "Where is my order ORD-105?"
 
 ```bash
 npm run typecheck   # Strict TypeScript check
-npm test            # 36 tests: Zod, Policy, DLP, Express auth, live Postgres races & redaction
+npm test            # 42 tests: Zod, Policy, DLP, Express auth, 30x burst, partial refunds & races
 npm run test:race   # Standalone double-tap & concurrent spend-cap proof
 ```
 
