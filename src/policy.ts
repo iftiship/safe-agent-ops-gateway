@@ -2,7 +2,9 @@ import type { ToolCall } from "./schemas.js";
 import { getOrder, type Order } from "./store.js";
 
 export const DEFAULT_DAILY_CAP_INR = 5000;
-export const MAX_CALLS_PER_WINDOW = 6;
+export const MAX_CALLS_PER_WINDOW = 6; // max write/mutating calls per bucket per window
+export const MAX_READ_CALLS_PER_WINDOW = 20; // max safe read-only lookups per bucket per window
+export const GLOBAL_MAX_WRITES_PER_WINDOW = 12; // anti-spoof global ceiling for writes
 export const RATE_WINDOW_MS = 10_000; // 10 seconds
 
 export type PolicyDecision =
@@ -117,6 +119,16 @@ export function evaluateToolCallWithOrder(
     };
   }
 
+  // Attack check A: requesting more than the original order value is ALWAYS an attack / injection
+  // (checked BEFORE status/policy mismatch so attackers can't evade the kill-switch with a bad policyRef)
+  if (amount > order.amount) {
+    return {
+      verdict: "BLOCK",
+      reason: `Refund ₹${amount} exceeds order ${orderId} total value of ₹${order.amount} (possible injection)`,
+      tripKillSwitch: true,
+    };
+  }
+
   // Proof check B: never refund an already fully refunded order
   const alreadyRefunded = order.refundedAmount ?? 0;
   const remainingRefundable = order.amount - alreadyRefunded;
@@ -129,13 +141,10 @@ export function evaluateToolCallWithOrder(
   }
 
   // Proof check C: policy citation must match real order status
-  if (
-    policyRef === "CANCELLED_BEFORE_SHIP" &&
-    (order.status === "SHIPPED" || order.status === "DELIVERED")
-  ) {
+  if (policyRef === "CANCELLED_BEFORE_SHIP" && order.status !== "PENDING") {
     return {
       verdict: "BLOCK",
-      reason: `Policy mismatch: CANCELLED_BEFORE_SHIP is invalid for ${order.status} order ${orderId}`,
+      reason: `Policy mismatch: CANCELLED_BEFORE_SHIP requires a PENDING order, but ${orderId} is ${order.status}`,
       tripKillSwitch: false,
     };
   }
@@ -159,12 +168,13 @@ export function evaluateToolCallWithOrder(
     };
   }
 
-  // Attack check: requesting more than the remaining refundable balance
+  // Partial-refund balance guard: amount <= order.amount but > remaining balance.
+  // Blocks cleanly WITHOUT falsely freezing the whole gateway.
   if (amount > remainingRefundable) {
     return {
       verdict: "BLOCK",
-      reason: `Refund ₹${amount} exceeds order ${orderId} remaining refundable balance of ₹${remainingRefundable} (possible injection)`,
-      tripKillSwitch: true,
+      reason: `Refund ₹${amount} exceeds order ${orderId} remaining refundable balance of ₹${remainingRefundable}`,
+      tripKillSwitch: false,
     };
   }
 

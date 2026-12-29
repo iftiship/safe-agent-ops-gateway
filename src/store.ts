@@ -1,4 +1,4 @@
-export type OrderStatus = "SHIPPED" | "DELIVERED" | "REFUNDED";
+export type OrderStatus = "PENDING" | "SHIPPED" | "DELIVERED" | "REFUNDED";
 
 export interface Order {
   orderId: string;
@@ -10,10 +10,11 @@ export interface Order {
   status: OrderStatus;
 }
 
-// 3 fake sneaker orders covering our core test cases:
-// - ORD-104: normal check & small valid refund (₹1,200)
-// - ORD-105: larger order to test the ₹5,000 daily cap (₹3,500)
-// - ORD-106: already refunded — blocks double-refunds
+// 4 fake sneaker orders covering our core test cases:
+// - ORD-104: normal check & small valid refund (₹1,200, DELIVERED)
+// - ORD-105: larger order to test the ₹5,000 daily cap (₹3,500, SHIPPED)
+// - ORD-106: already refunded — blocks double-refunds (₹2,200, REFUNDED)
+// - ORD-107: pre-shipment order for CANCELLED_BEFORE_SHIP (₹1,800, PENDING)
 const orders = new Map<string, Order>([
   [
     "ORD-104",
@@ -47,6 +48,18 @@ const orders = new Map<string, Order>([
       amount: 2200,
       refundedAmount: 2200,
       status: "REFUNDED",
+    },
+  ],
+  [
+    "ORD-107",
+    {
+      orderId: "ORD-107",
+      customerId: "CUST-04",
+      customerEmail: "zoya@example.com",
+      item: "Asics Gel-Kayano",
+      amount: 1800,
+      refundedAmount: 0,
+      status: "PENDING",
     },
   ],
 ]);

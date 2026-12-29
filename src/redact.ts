@@ -15,8 +15,13 @@ const SECRET_PATTERNS: RegExp[] = [
 // Matches 10-digit Indian phone numbers (with optional +91 / separators)
 const PHONE_REGEX = /(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b/g;
 
-// Matches UAE phone numbers (+971 / 00971 mobile & landline with optional spaces/dashes)
-const UAE_PHONE_REGEX = /(?:\+|00)971[\s-]?\d{1,2}[\s-]?\d{3}[\s-]?\d{4}\b/g;
+// Matches UAE phone numbers in international formats:
+// +971 50 123 4567, 00971501234567, 971501234567, +971 (0)50 123 4567, +971 4 123 4567
+const UAE_INTL_PHONE_REGEX =
+  /(?:\+|00)?971[\s-]?(?:\(0\)[\s-]?|0)?(?:5[024568]|[234679])[\s-]?\d{3}[\s-]?\d{4}\b/g;
+
+// Matches local UAE mobile numbers: 050 123 4567, 052-123-4567, 0551234567, etc.
+const UAE_LOCAL_PHONE_REGEX = /\b05[024568][\s-]?\d{3}[\s-]?\d{4}\b/g;
 
 export function redactString(input: string): string {
   let out = input;
@@ -26,7 +31,8 @@ export function redactString(input: string): string {
   }
 
   out = out.replace(EMAIL_REGEX, "$1***@$2");
-  out = out.replace(UAE_PHONE_REGEX, "[REDACTED_PHONE]");
+  out = out.replace(UAE_INTL_PHONE_REGEX, "[REDACTED_PHONE]");
+  out = out.replace(UAE_LOCAL_PHONE_REGEX, "[REDACTED_PHONE]");
   out = out.replace(PHONE_REGEX, "[REDACTED_PHONE]");
 
   return out;

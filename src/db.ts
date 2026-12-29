@@ -155,14 +155,20 @@ export async function tripKillSwitchInDb(reason: string): Promise<void> {
   if (error) throw error;
 }
 
-export async function checkAndRecordRateLimitInDb(
-  maxCalls: number,
-  windowMs: number
-): Promise<RateLimitResult> {
+export async function checkAndRecordRateLimitInDb(opts: {
+  bucket?: string;
+  isWrite: boolean;
+  maxCalls: number;
+  windowMs: number;
+  globalMaxWrites?: number;
+}): Promise<RateLimitResult> {
   const supabase = getSupabaseClient();
   const { data, error } = await supabase.rpc("check_and_record_rate_limit", {
-    p_max_calls: maxCalls,
-    p_window_ms: windowMs,
+    p_bucket: opts.bucket ?? "default",
+    p_is_write: opts.isWrite,
+    p_max_calls: opts.maxCalls,
+    p_window_ms: opts.windowMs,
+    p_global_max_writes: opts.globalMaxWrites ?? 12,
   });
 
   if (error) throw error;
@@ -184,6 +190,13 @@ export async function resetKillSwitchInDb(): Promise<void> {
     .eq("id", 1);
 
   if (error) throw error;
+
+  // Clear sliding-window rate events so resetting cleanly clears prior bursts
+  const { error: rlErr } = await supabase
+    .from("rate_limit_events")
+    .delete()
+    .gte("id", 0);
+  if (rlErr) throw rlErr;
 
   await logAuditEventInDb({
     tool: "system",
@@ -247,6 +260,60 @@ export async function expireApprovalRequestInDb(
   });
 }
 
+function mapApprovalRow(row: Record<string, unknown>): DbApprovalRequest {
+  return {
+    id: row.id as string,
+    orderId: row.order_id as string,
+    amount: row.amount as number,
+    reason: row.reason as string,
+    policyRef: row.policy_ref as RefundPolicyRef,
+    status: row.status as DbApprovalRequest["status"],
+    telegramMessageId: (row.telegram_message_id as number | null) ?? null,
+    expiresAt: row.expires_at as string,
+  };
+}
+
+/**
+ * Atomically creates a new PENDING approval OR returns the existing active PENDING
+ * approval for the same order_id (backed by orders FOR UPDATE + partial unique index).
+ * Prevents concurrent duplicate refunds completely.
+ */
+export async function createOrGetPendingApprovalInDb(input: {
+  orderId: string;
+  amount: number;
+  reason: string;
+  policyRef: RefundPolicyRef;
+  ttlSeconds?: number;
+}): Promise<{ created: boolean; approval: DbApprovalRequest }> {
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase.rpc("create_or_get_pending_approval", {
+    p_order_id: input.orderId,
+    p_amount: input.amount,
+    p_reason: redactString(input.reason),
+    p_policy_ref: input.policyRef,
+    p_ttl_seconds: input.ttlSeconds ?? 120,
+  });
+
+  if (error) throw error;
+  const res = data as {
+    ok: boolean;
+    code?: string;
+    created?: boolean;
+    approval?: Record<string, unknown>;
+  };
+
+  if (!res.ok || !res.approval) {
+    throw new Error(
+      `Failed to create/get pending approval: ${res.code ?? "UNKNOWN"}`
+    );
+  }
+
+  return {
+    created: Boolean(res.created),
+    approval: mapApprovalRow(res.approval),
+  };
+}
+
 export async function createApprovalRequestInDb(input: {
   orderId: string;
   amount: number;
@@ -254,37 +321,8 @@ export async function createApprovalRequestInDb(input: {
   policyRef: RefundPolicyRef;
   ttlSeconds?: number;
 }): Promise<DbApprovalRequest> {
-  const supabase = getSupabaseClient();
-  const expiresAt = new Date(
-    Date.now() + (input.ttlSeconds ?? 120) * 1000
-  ).toISOString();
-
-  const { data, error } = await supabase
-    .from("approval_requests")
-    .insert({
-      order_id: input.orderId,
-      amount: input.amount,
-      reason: redactString(input.reason),
-      policy_ref: input.policyRef,
-      expires_at: expiresAt,
-    })
-    .select(
-      "id, order_id, amount, reason, policy_ref, status, telegram_message_id, expires_at"
-    )
-    .single();
-
-  if (error) throw error;
-
-  return {
-    id: data.id as string,
-    orderId: data.order_id as string,
-    amount: data.amount as number,
-    reason: data.reason as string,
-    policyRef: data.policy_ref as RefundPolicyRef,
-    status: data.status as DbApprovalRequest["status"],
-    telegramMessageId: (data.telegram_message_id as number | null) ?? null,
-    expiresAt: data.expires_at as string,
-  };
+  const res = await createOrGetPendingApprovalInDb(input);
+  return res.approval;
 }
 
 export async function setApprovalTelegramMessageId(

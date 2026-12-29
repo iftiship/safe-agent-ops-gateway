@@ -33,10 +33,10 @@ flowchart LR
 |---|---|---|
 | **Zero-Trust Agent Auth** | `src/server.ts` | Timing-safe `AGENT_API_TOKEN` Bearer check on `POST /api/tool-call`. Dashboard demo route (`POST /api/demo/scenario`) fails closed (`403`) unless `ENABLE_DEMO_SCENARIOS=true`. |
 | **Strict Schema Guard** | `src/schemas.ts` | Zod `.strict()` rejects negative/float amounts, SQL-injection strings, unknown tools, and sneaky injected fields (`overrideCap: true`). |
-| **Cite-Before-Act Policy** | `src/policy.ts` | Pure deterministic engine verifies real orders exist, checks `policyRef` matches order status, blocks double-refunds, supports partial refund balances, blocks `delete_customer`, and catches runaway loops (`>6 calls / 10s`). |
-| **Atomic Spend Cap, Rate Limit & Partial Refunds** | `supabase/migrations/001`–`003` | Postgres `FOR UPDATE` row locks prevent race conditions past `₹5,000`, strictly serialize 30× bursts at `6 calls / 10s`, prevent double-tap replays, track `refunded_amount` for partial refunds, and auto-reset daily spend at IST midnight. |
+| **Cite-Before-Act Policy** | `src/policy.ts` | Pure deterministic engine verifies real orders exist, catches impossible `amount > order.amount` attacks even with a mismatched `policyRef` or refunded status, checks `policyRef` matches order status (`PENDING` / `SHIPPED` / `DELIVERED`), blocks double-refunds, supports partial refund balances without false freezes, and blocks `delete_customer`. |
+| **Atomic Spend Cap, Sliding Window & Dedupe** | `supabase/migrations/001`–`004` | Postgres `FOR UPDATE` row locks + `pg_advisory_xact_lock` prevent race conditions past `₹5,000`; partial unique index + `create_or_get_pending_approval()` prevent duplicate concurrent `PENDING` approvals; true rolling sliding window separates read throttling (`20/10s`, no freeze) from write loop detection (`6/10s` per bucket, `12/10s` global anti-spoof backstop); tracks `refunded_amount` for partial refunds and auto-resets daily spend at IST midnight. |
 | **Human-in-the-Loop (HITL)** | `src/telegram.ts` | Inline Telegram buttons locked strictly to `TELEGRAM_ALLOWED_USER_ID`, 2-minute expiry TTL, HTML-escaped payloads, fail-closed error cleanup, polling backoff on API errors, and instant button removal after decision. |
-| **Outbound PII / Secret DLP** | `src/redact.ts`, `src/db.ts` | Recursively masks emails, Indian (`+91`) & UAE (`+971`) phone numbers, and API keys (`sb_secret_`, `sk-`, `gsk_`, `AIza`, `Bearer`) in tool replies, audit logs, and persisted `approval_requests.reason`. |
+| **Outbound PII / Secret DLP** | `src/redact.ts`, `src/db.ts` | Recursively masks emails, Indian (`+91`) & UAE (`+971`, `00971`, `971`, `(0)`, local `05x`) phone numbers, and API keys (`sb_secret_`, `sk-`, `gsk_`, `AIza`, `Bearer`) in tool replies, audit logs, and persisted `approval_requests.reason`. |
 | **Fail-Closed Kill-Switch** | `src/db.ts`, `src/server.ts` | Severe attacks (or manual `POST /api/kill-switch/freeze`) lock all tool calls (including reads). Both freeze & reset require timing-safe `ADMIN_RESET_TOKEN` header (never hardcoded in browser JS). |
 | **Least-Privilege RLS** | `supabase/migrations/001_initial_schema.sql` | Browser uses only the public `sb_publishable_...` key with read-only RLS. `orders` table (emails) has **no** public read policy. |
 
@@ -57,12 +57,13 @@ safe-agent-ops-gateway/
 │   ├── server.ts         # Express gateway API + auth + enum demo route
 │   ├── mcp-server.ts     # Official @modelcontextprotocol/sdk stdio server
 │   ├── agent.ts          # Demo Groq AI support agent (zero DB keys!)
-│   ├── test-suite.ts     # 42-test automated security & concurrency suite
+│   ├── test-suite.ts     # 55-test deep security, sliding-window & concurrency suite
 │   └── test-race.ts      # Standalone Postgres FOR UPDATE race-condition proof
 ├── supabase/migrations/
 │   ├── 001_initial_schema.sql
 │   ├── 002_midnight_cap_and_audit_fixes.sql
-│   └── 003_atomic_rate_limit_and_partial_refunds.sql
+│   ├── 003_atomic_rate_limit_and_partial_refunds.sql
+│   └── 004_dedupe_sliding_window_and_pending_status.sql
 └── dashboard/            # Vite + React + TypeScript + Lucide + Supabase Realtime
 ```
 
@@ -78,10 +79,11 @@ cp .env.example .env
 ```
 
 ### 2. Apply Database Migrations (in order)
-Run all three SQL files in your Supabase SQL editor:
+Run all four SQL files in your Supabase SQL editor:
 1. `supabase/migrations/001_initial_schema.sql`
 2. `supabase/migrations/002_midnight_cap_and_audit_fixes.sql` *(adds IST midnight `spend_date` auto-reset & `AMOUNT_EXCEEDS_ORDER` audit logging)*
-3. `supabase/migrations/003_atomic_rate_limit_and_partial_refunds.sql` *(adds atomic `check_and_record_rate_limit()` RPC & `orders.refunded_amount` partial refunds)*
+3. `supabase/migrations/003_atomic_rate_limit_and_partial_refunds.sql` *(adds atomic rate limiting & `orders.refunded_amount` partial refunds)*
+4. `supabase/migrations/004_dedupe_sliding_window_and_pending_status.sql` *(adds `PENDING` status + `ORD-107`, partial-unique approval dedupe RPC, and true rolling sliding-window rate limiter with read/write separation)*
 
 ### 3. Install & Start
 ```bash
@@ -120,15 +122,22 @@ npm run agent -- "Where is my order ORD-105?"
 
 ```bash
 npm run typecheck   # Strict TypeScript check
-npm test            # 42 tests: Zod, Policy, DLP, Express auth, 30x burst, partial refunds & races
+npm test            # 55 tests: Zod, Policy, DLP, Express auth, sliding window, dedupe & races
 npm run test:race   # Standalone double-tap & concurrent spend-cap proof
 ```
 
 Verified highlights:
+- `10×` simultaneous identical refund requests → **1 approval row created, 9 reused** (partial unique index rejects raw duplicate `23505`)
+- `25×` simultaneous `check_order` lookups → **20 allowed, 5 throttled (`killSwitchTripped: false`)**, store stays ARMED & other users unaffected
+- `30×` simultaneous `refund_order` burst → **`≤ 6` allowed, kill-switch tripped exactly once**
+- `15×` rotating spoofed session-ID writes → **blocked by global write ceiling (`≤ 12`)**
+- True sliding window (`3` at `t=0` + `3` at `t=3.5s` in `6s` window) → **`7th` blocked; at `t=6.7s`, exactly `3` roll off and `4th` is blocked**
 - `5×` simultaneous Approve taps on 1 refund → **1 succeeded, 4 rejected (`ALREADY_DECIDED`)**
 - `5×` parallel `₹1,500` refunds with `₹3,000` remaining → **2 succeeded, 3 blocked (`CAP_EXCEEDED` → `KILL_SWITCH_ACTIVE`)**
 - Expired approvals auto-marked **`EXPIRED`** and rejected atomically
 - Malformed JSON → clean **`400`**; >32kb payload → clean **`413`**; zero stack-trace leaks
+
+> **Demo note on RLS:** `audit_logs`, `approval_requests`, and `gateway_state` intentionally allow read-only `anon` access so the public demo dashboard renders live telemetry without login. In a real production deployment, put **Supabase Auth** behind those read policies (`orders` and `rate_limit_events` already have zero public policies).
 
 ---
 

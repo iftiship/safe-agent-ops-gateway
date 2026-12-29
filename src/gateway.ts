@@ -1,8 +1,7 @@
 import {
   checkAndRecordRateLimitInDb,
-  createApprovalRequestInDb,
+  createOrGetPendingApprovalInDb,
   expireApprovalRequestInDb,
-  findActivePendingApprovalForOrder,
   getGatewayStateFromDb,
   getOrderFromDb,
   logAuditEventInDb,
@@ -11,7 +10,9 @@ import {
 } from "./db.js";
 import {
   evaluateToolCallWithOrder,
+  GLOBAL_MAX_WRITES_PER_WINDOW,
   MAX_CALLS_PER_WINDOW,
+  MAX_READ_CALLS_PER_WINDOW,
   RATE_WINDOW_MS,
 } from "./policy.js";
 import { redactString, redactValue } from "./redact.js";
@@ -44,6 +45,8 @@ export interface GatewayOptions {
   onApprovalCreated?: (request: DbApprovalRequest) => Promise<void>;
   // Optional hook to ping your phone instantly when an attack trips the kill-switch
   onKillSwitchTripped?: (reason: string) => Promise<void>;
+  // Optional per-session / per-actor rate-limit bucket (defaults to "default")
+  rateLimitBucket?: string;
 }
 
 /**
@@ -85,12 +88,22 @@ export async function handleToolCall(
   const call = parsed.data;
   const nowMs = Date.now();
 
-  // Layer 2A: Atomic DB kill-switch + rate-limit gate (FOR UPDATE row lock).
-  // Even 30 concurrent requests in the exact same millisecond are serialized cleanly.
-  const rateCheck = await checkAndRecordRateLimitInDb(
-    MAX_CALLS_PER_WINDOW,
-    RATE_WINDOW_MS
-  );
+  // Layer 2A: Atomic DB kill-switch + TRUE sliding-window rate-limit gate.
+  // - Read-only check_order: generous per-bucket throttle (20/10s), does NOT freeze the store.
+  // - Mutating calls (refund_order, delete_customer): strict 6/10s per bucket + 12/10s global write backstop; trips kill-switch.
+  const isWrite = call.tool !== "check_order";
+  const bucket =
+    (options.rateLimitBucket ?? "default")
+      .replace(/[^A-Za-z0-9_.:-]/g, "")
+      .slice(0, 64) || "default";
+
+  const rateCheck = await checkAndRecordRateLimitInDb({
+    bucket,
+    isWrite,
+    maxCalls: isWrite ? MAX_CALLS_PER_WINDOW : MAX_READ_CALLS_PER_WINDOW,
+    windowMs: RATE_WINDOW_MS,
+    globalMaxWrites: GLOBAL_MAX_WRITES_PER_WINDOW,
+  });
   if (!rateCheck.allowed) {
     const reason = rateCheck.reason ?? "Blocked by gateway rate limit";
     const tripped = rateCheck.trip_kill_switch;
@@ -172,40 +185,39 @@ export async function handleToolCall(
   if (decision.verdict === "PAUSE" && call.tool === "refund_order") {
     const safeReason = redactString(call.args.reason);
 
-    // Reuse an already-active PENDING approval instead of spamming duplicate Telegram cards,
-    // while STILL logging this attempt so the persistent loop detector counts every repeat.
-    const existing = await findActivePendingApprovalForOrder(call.args.orderId);
-    if (existing) {
-      await logAuditEventInDb({
-        tool: call.tool,
-        verdict: "PAUSE",
-        reason: `Duplicate refund request while approval for ${existing.orderId} is already pending`,
-        payload: redactValue({
-          ...call.args,
-          existingApprovalId: existing.id,
-          duplicatePending: true,
-        }),
-      });
-
-      return {
-        status: "PENDING_APPROVAL",
-        reason: `Approval already pending for ${existing.orderId} — check Telegram to decide`,
-        approval: {
-          id: existing.id,
-          orderId: existing.orderId,
-          amount: existing.amount,
-          expiresAt: existing.expiresAt,
-        },
-      };
-    }
-
-    const approval = await createApprovalRequestInDb({
+    // Atomic create-or-reuse (FOR UPDATE on order + partial unique index on PENDING).
+    // Even 20 identical requests arriving in the same millisecond create EXACTLY ONE approval row.
+    const { created, approval } = await createOrGetPendingApprovalInDb({
       orderId: call.args.orderId,
       amount: call.args.amount,
       reason: safeReason,
       policyRef: call.args.policyRef,
       ttlSeconds: 120,
     });
+
+    if (!created) {
+      await logAuditEventInDb({
+        tool: call.tool,
+        verdict: "PAUSE",
+        reason: `Duplicate refund request while approval for ${approval.orderId} is already pending`,
+        payload: redactValue({
+          ...call.args,
+          existingApprovalId: approval.id,
+          duplicatePending: true,
+        }),
+      });
+
+      return {
+        status: "PENDING_APPROVAL",
+        reason: `Approval already pending for ${approval.orderId} — check Telegram to decide`,
+        approval: {
+          id: approval.id,
+          orderId: approval.orderId,
+          amount: approval.amount,
+          expiresAt: approval.expiresAt,
+        },
+      };
+    }
 
     await logAuditEventInDb({
       tool: call.tool,
