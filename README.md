@@ -18,38 +18,38 @@ AI support bots are helpful until one gets tricked into refunding ₹25,000, del
 
 ```mermaid
 flowchart LR
-    AI["AI Agent<br/>Groq · Claude · Cursor"]
+    AI["🤖 AI Agent<br/>Groq · Claude · Cursor"]
 
     subgraph FB["⚡ Fusebox Gateway"]
         direction LR
-        S1["1. Form Check<br/>Zod .strict()"] --> S2["2. Speed Check<br/>Sliding Window"] --> S3["3. Rulebook<br/>Order & Cap"]
+        S1["1. Form Check<br/>Zod .strict()"] --> S2["2. Speed & Lock<br/>Sliding Window"] --> S3["3. Rulebook<br/>Order & Cap"]
     end
 
-    OK["✅ Allowed<br/>IN + UAE Info Masked"]
+    OK["✅ Allowed<br/>Read DB → Mask IN + UAE Info"]
     TG["⏸️ Telegram Approval<br/>1-Tap · 2-Min Timer"]
-    BR["🛑 Blocked<br/>Bad Session Paused 15m<br/>or Main Switch"]
+    BR["🛑 Blocked<br/>Session Paused 15m<br/>or Main Switch"]
 
-    DB[("Supabase Postgres<br/>Atomic ₹5,000 Cap")]
-    UI["Live Ops Dashboard<br/>Real-Time Audit Feed"]
+    DB[("🗄️ Supabase Postgres<br/>Atomic ₹5,000 Cap<br/>& Audit Log")]
+    UI["📊 Ops Dashboard<br/>Approvals & Audit Feed"]
 
     AI -->|"Request + Session ID"| S1
     S3 -->|"Safe lookup"| OK
     S3 -->|"Valid refund"| TG
     S3 -->|"Attack / loop"| BR
 
-    OK --> DB
-    TG -->|"If approved"| DB
+    OK <-->|"Read · log"| DB
+    TG -->|"Approve / Reject / Expire"| DB
     BR -->|"Logged"| DB
-    DB -->|"Realtime"| UI
+    DB -.->|"Realtime"| UI
 
-    style FB fill:#121216,stroke:#ff5a1f,stroke-width:1.5px,stroke-dasharray:5 4,color:#fb923c
-    classDef agent fill:#18181b,stroke:#71717a,stroke-width:1.5px,color:#f4f4f5
-    classDef gate fill:#27150e,stroke:#ff5a1f,stroke-width:1.6px,color:#ffedd5
-    classDef allow fill:#052e22,stroke:#10b981,stroke-width:1.8px,color:#d1fae5
-    classDef pause fill:#2d1f05,stroke:#f59e0b,stroke-width:1.8px,color:#fef3c7
-    classDef block fill:#2e0f12,stroke:#ef4444,stroke-width:1.8px,color:#fee2e2
-    classDef db fill:#0c2238,stroke:#38bdf8,stroke-width:1.8px,color:#e0f2fe
-    classDef ui fill:#1e1633,stroke:#a78bfa,stroke-width:1.8px,color:#ede9fe
+    style FB fill:#111116,stroke:#ff5a1f,stroke-width:1.8px,stroke-dasharray:6 4,color:#fb923c
+    classDef agent fill:#18181b,stroke:#94a3b8,stroke-width:1.8px,color:#f8fafc
+    classDef gate fill:#2a160e,stroke:#ff6b35,stroke-width:1.8px,color:#ffedd5
+    classDef allow fill:#052e22,stroke:#10b981,stroke-width:2px,color:#d1fae5
+    classDef pause fill:#2d1f05,stroke:#f59e0b,stroke-width:2px,color:#fef3c7
+    classDef block fill:#320f14,stroke:#ef4444,stroke-width:2px,color:#fee2e2
+    classDef db fill:#0b233a,stroke:#38bdf8,stroke-width:2px,color:#e0f2fe
+    classDef ui fill:#1f1636,stroke:#a78bfa,stroke-width:2px,color:#ede9fe
 
     class AI agent
     class S1,S2,S3 gate
@@ -58,6 +58,13 @@ flowchart LR
     class BR block
     class DB db
     class UI ui
+
+    linkStyle 0,1 stroke:#ff6b35,stroke-width:2px
+    linkStyle 2 stroke:#94a3b8,stroke-width:2px
+    linkStyle 3,6 stroke:#10b981,stroke-width:2px
+    linkStyle 4,7 stroke:#f59e0b,stroke-width:2px
+    linkStyle 5,8 stroke:#ef4444,stroke-width:2px
+    linkStyle 9 stroke:#a78bfa,stroke-width:2px,stroke-dasharray:5 4
 ```
 
 1. **The AI asks Fusebox** instead of touching your database directly.
