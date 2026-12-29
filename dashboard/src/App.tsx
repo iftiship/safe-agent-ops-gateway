@@ -391,6 +391,8 @@ export default function App() {
 
       if (json.status === "DEDUPED") {
         showToast("ok", json.reason ?? "Burst deduped cleanly — only 1 approval created.");
+      } else if (json.status === "COOLDOWN") {
+        showToast("warn", json.reason ?? "Burst test cooling down — store stays armed.");
       } else if (res.status === 200) {
         showToast("ok", `Allowed: ${json.reason ?? "OK"} (PII & local IDs scrubbed)`);
       } else if (res.status === 202) {

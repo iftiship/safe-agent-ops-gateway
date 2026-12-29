@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import {
   approveAndExecuteRefundInDb,
   checkAndRecordRateLimitInDb,
@@ -19,7 +20,7 @@ import {
 } from "./policy.js";
 import { redactString, redactValue } from "./redact.js";
 import { ToolCallSchema } from "./schemas.js";
-import { app } from "./server.js";
+import { app, verifySignedSessionId } from "./server.js";
 
 let passed = 0;
 let failed = 0;
@@ -306,8 +307,12 @@ async function runUnitTests(): Promise<void> {
       "+971 (0)50 123 4567",
       "+971 (0) 55 987 6543",
       "050 123 4567",
+      "050.123.4567",
       "052-123-4567",
       "0551234567",
+      "04 123 4567",
+      "02-123-4567",
+      "+971.50.123.4567",
       "+971 4 123 4567",
     ];
     for (const s of samples) {
@@ -315,15 +320,29 @@ async function runUnitTests(): Promise<void> {
     }
   });
 
-  await test("masks India & UAE IDs (UPI, Aadhaar, PAN, Emirates ID) without breaking emails or orders", () => {
+  await test("masks India & UAE IDs (UPI, Aadhaar, PAN, Emirates ID) without breaking emails, orders, or tracking numbers", () => {
     assert.equal(redactString("Pay rahul@okaxis or meera@ybl"), "Pay [REDACTED_UPI] or [REDACTED_UPI]");
     assert.equal(redactString("UPI store@paytm & user@okhdfcbank"), "UPI [REDACTED_UPI] & [REDACTED_UPI]");
     assert.equal(redactString("Aadhaar 2345 6789 0123"), "Aadhaar [REDACTED_AADHAAR]");
     assert.equal(redactString("Aadhaar 2345-6789-0123"), "Aadhaar [REDACTED_AADHAAR]");
+    assert.equal(redactString("ID 2345 6789 0124"), "ID [REDACTED_AADHAAR]");
+    assert.equal(redactString("Tracking #234567890123"), "Tracking #234567890123");
+    assert.equal(redactString("AWB 4567 8901 2345"), "AWB 4567 8901 2345");
+    assert.equal(redactString("Parcel 234567890124 delivered"), "Parcel 234567890124 delivered");
     assert.equal(redactString("PAN ABCDE1234F"), "PAN [REDACTED_PAN]");
     assert.equal(redactString("EID 784-1990-1234567-1"), "EID [REDACTED_EMIRATES_ID]");
     assert.equal(redactString("EID 784199012345671"), "EID [REDACTED_EMIRATES_ID]");
     assert.equal(redactString("Email aarav@example.com ORD-105 ₹3,500"), "Email a***@example.com ORD-105 ₹3,500");
+  });
+
+  await test("verifies HMAC-signed session IDs and rejects tampered/forged headers", () => {
+    const secret = "test-session-secret-xyz";
+    const sessionId = "cust-session-42";
+    const goodSig = crypto.createHmac("sha256", secret).update(sessionId).digest("hex");
+    assert.equal(verifySignedSessionId(sessionId, goodSig, secret), true);
+    assert.equal(verifySignedSessionId("cust-session-99", goodSig, secret), false);
+    assert.equal(verifySignedSessionId(sessionId, goodSig, "wrong-secret"), false);
+    assert.equal(verifySignedSessionId(sessionId, "", secret), false);
   });
 
   await test("does NOT falsely redact order IDs or currency amounts", () => {
@@ -570,6 +589,17 @@ async function runHttpTests(): Promise<void> {
           .eq("status", "PENDING");
         assert.equal(rows?.length, 1);
         for (const r of rows ?? []) demoApprovalIds.push(r.id as string);
+
+        const res2 = await fetch(`${base}/api/demo/scenario`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ scenario: "burst" }),
+        });
+        assert.equal(res2.status, 429);
+        const json2 = (await res2.json()) as { status: string; killSwitchTripped: boolean };
+        assert.equal(json2.status, "COOLDOWN");
+        assert.equal(json2.killSwitchTripped, false);
+        assert.equal((await getGatewayStateFromDb()).killSwitchActive, false);
       } finally {
         if (prev === undefined) delete process.env.ENABLE_DEMO_SCENARIOS;
         else process.env.ENABLE_DEMO_SCENARIOS = prev;
@@ -1125,10 +1155,17 @@ async function runSupabaseTests(): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  console.log("=== Safe Agent Ops Gateway — Deep Robustness Suite ===");
+  const unitOnly = process.argv.includes("--unit");
+  console.log(
+    unitOnly
+      ? "=== Fusebox — Offline Unit & DLP Suite ==="
+      : "=== Fusebox — Deep Robustness Suite ==="
+  );
   await runUnitTests();
-  await runHttpTests();
-  await runSupabaseTests();
+  if (!unitOnly) {
+    await runHttpTests();
+    await runSupabaseTests();
+  }
 
   console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===`);
   if (failed > 0) process.exit(1);
