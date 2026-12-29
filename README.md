@@ -25,19 +25,19 @@ flowchart LR
         S1["1. Form Check<br/>Zod .strict()"] --> S2["2. Speed & Lock<br/>Sliding Window"] --> S3["3. Rulebook<br/>Order & Cap"]
     end
 
-    OK["✅ Allowed<br/>Read DB → Mask IN + UAE Info"]
+    OK["✅ Allowed<br/>Read DB<br/>Mask private info"]
     TG["⏸️ Telegram Approval<br/>1-Tap · 2-Min Timer"]
-    BR["🛑 Blocked<br/>Session Paused 15m<br/>or Main Switch"]
+    BR["🛑 Blocked<br/>Rejected · attacks pause<br/>session 15m or Main Switch"]
 
-    DB[("🗄️ Supabase Postgres<br/>Atomic ₹5,000 Cap<br/>& Audit Log")]
+    DB[("🗄️ Supabase Postgres<br/>Atomic ₹5,000 daily cap<br/>& Audit Log")]
     UI["📊 Ops Dashboard<br/>Approvals & Audit Feed"]
 
     AI -->|"Request + Session ID"| S1
     S3 -->|"Safe lookup"| OK
     S3 -->|"Valid refund"| TG
-    S3 -->|"Attack / loop"| BR
+    S3 -->|"Bad request / attack"| BR
 
-    OK <-->|"Read · log"| DB
+    OK -->|"Read · log"| DB
     TG -->|"Approve / Reject / Expire"| DB
     BR -->|"Logged"| DB
     DB -.->|"Realtime"| UI
