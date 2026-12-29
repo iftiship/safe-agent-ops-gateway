@@ -1,4 +1,6 @@
-import "dotenv/config";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import dotenv from "dotenv";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -9,6 +11,10 @@ import {
   sendApprovalPrompt,
   sendKillSwitchAlert,
 } from "./telegram.js";
+
+// Load .env from the project root even when launched by clients that ignore `cwd` (e.g. Claude Desktop)
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.resolve(__dirname, "../.env") });
 
 /**
  * Official MCP Server (stdio transport).

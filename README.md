@@ -12,12 +12,12 @@ Built with **TypeScript · Node.js · Express · Official MCP SDK · Supabase Po
 
 | Protection | What Happens |
 |---|---|
-| **No Rogue Refunds** | Every refund checks real order data, matches a valid reason (`PENDING` / `SHIPPED` / `DELIVERED`), and pauses for **1-tap Telegram approval** (2-minute expiry). |
+| **No Rogue Refunds** | Every refund checks real order data, requires a reason that fits the order's status (`PENDING`, `SHIPPED`, or `DELIVERED`), and pauses for **1-tap Telegram approval** (2-minute expiry). |
 | **Hard ₹5,000 Daily Cap** | Enforced inside Postgres with atomic locks — even simultaneous clicks can never double-refund or cross the daily cap. |
 | **One Bad User ≠ Total Outage** | When callers pass a stable `sessionId`, an abusive chat or refund loop flips **only that user's breaker** (15-min auto-expiry). The store-wide **Main Switch** is reserved for emergencies, cap breaches, or manual freeze. |
 | **India + UAE Privacy Scrubbing** | Masks emails, `+91` / `+971` / `05x` / `04` phones, **UPI IDs**, **Aadhaar** (Verhoeff checksum), **PAN**, **Emirates IDs**, and secret keys before replies reach the AI. |
 | **Blast-Radius Containment** | Blocks forbidden actions (`delete_customer`), oversized refunds, and malformed payloads before they touch your database. |
-| **Zero Admin Keys in the AI** | The AI agent talks only to the locked gateway URL and **never holds database, admin, or Telegram keys**. *(The demo agent holds only `GROQ_API_KEY` + its scoped `AGENT_API_TOKEN`.)* |
+| **Zero Admin Keys in the AI** | The AI agent reaches your store data and tools only through the locked gateway URL and **never holds database, admin, or Telegram keys**. *(The demo agent holds only `GROQ_API_KEY` + its scoped `AGENT_API_TOKEN`.)* |
 
 ---
 
@@ -114,13 +114,12 @@ npm run agent -- --session=cust-42 "Where is my order ORD-105?"
   "mcpServers": {
     "fusebox": {
       "command": "npx",
-      "args": ["tsx", "src/mcp-server.ts"],
-      "cwd": "/absolute/path/to/safe-agent-ops-gateway"
+      "args": ["tsx", "/absolute/path/to/safe-agent-ops-gateway/src/mcp-server.ts"]
     }
   }
 }
 ```
-> **Note:** Keep `npm run server` running alongside MCP so Telegram **Approve / Reject** button taps are received and processed. Set `MCP_SESSION_ID` in `.env` if you want a named session bucket for MCP calls.
+> **Note:** Uses the full path to `mcp-server.ts` so clients that ignore `cwd` (like Claude Desktop) still load `.env` from the project root automatically. Keep `npm run server` running alongside MCP so Telegram **Approve / Reject** button taps are received and processed. Set `MCP_SESSION_ID` in `.env` if you want a named session bucket for MCP calls.
 
 ---
 
