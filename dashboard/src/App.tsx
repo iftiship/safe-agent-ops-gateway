@@ -30,6 +30,7 @@ import {
   type AuditLogRow,
   type AuditVerdict,
   type GatewayStateRow,
+  type QuarantinedSessionRow,
 } from "./supabase";
 
 type NavTab = "dashboard" | "audit" | "approvals" | "policies";
@@ -125,6 +126,7 @@ export default function App() {
   const [gatewayState, setGatewayState] = useState<GatewayStateRow | null>(null);
   const [logs, setLogs] = useState<AuditLogRow[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequestRow[]>([]);
+  const [quarantined, setQuarantined] = useState<QuarantinedSessionRow[]>([]);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<FilterMode>("ALL");
   const [chartMode, setChartMode] = useState<"calls" | "blocked">("blocked");
@@ -132,14 +134,16 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [resetOpen, setResetOpen] = useState(false);
-  const [modalMode, setModalMode] = useState<"reset" | "freeze">("reset");
+  const [modalMode, setModalMode] = useState<"reset" | "freeze" | "unblock">("reset");
+  const [unblockBucket, setUnblockBucket] = useState<string | null>(null);
   const [adminToken, setAdminToken] = useState("");
   const [resetError, setResetError] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  const openGuardModal = (mode: "reset" | "freeze") => {
+  const openGuardModal = (mode: "reset" | "freeze" | "unblock", bucket?: string) => {
     setModalMode(mode);
+    setUnblockBucket(bucket ?? null);
     setResetError(null);
     setAdminToken("");
     setResetOpen(true);
@@ -162,7 +166,7 @@ export default function App() {
   }, []);
 
   const fetchAll = useCallback(async () => {
-    const [stateRes, logsRes, apprRes] = await Promise.all([
+    const [stateRes, logsRes, apprRes, qRes] = await Promise.all([
       supabase.from("gateway_state").select("*").eq("id", 1).maybeSingle(),
       supabase
         .from("audit_logs")
@@ -174,11 +178,24 @@ export default function App() {
         .select("*")
         .order("created_at", { ascending: false })
         .limit(30),
+      supabase
+        .from("quarantined_sessions")
+        .select("*")
+        .order("quarantined_at", { ascending: false })
+        .limit(20),
     ]);
 
     if (stateRes.data) setGatewayState(stateRes.data as GatewayStateRow);
     if (logsRes.data) setLogs(logsRes.data as AuditLogRow[]);
     if (apprRes.data) setApprovals(apprRes.data as ApprovalRequestRow[]);
+    if (qRes.data) {
+      const now = Date.now();
+      setQuarantined(
+        (qRes.data as QuarantinedSessionRow[]).filter(
+          (row) => !row.expires_at || Date.parse(row.expires_at) > now
+        )
+      );
+    }
   }, []);
 
   useEffect(() => {
@@ -186,7 +203,7 @@ export default function App() {
 
     // Subscribe to real-time Postgres pushes (no polling!)
     const channel = supabase
-      .channel("agentguard-live")
+      .channel("fusebox-live")
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "gateway_state" },
@@ -209,6 +226,13 @@ export default function App() {
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "approval_requests" },
+        () => {
+          void fetchAll();
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "quarantined_sessions" },
         () => {
           void fetchAll();
         }
@@ -348,7 +372,7 @@ export default function App() {
   };
 
   async function runScenario(
-    type: "allow" | "pause" | "inject" | "delete"
+    type: "allow" | "pause" | "inject" | "delete" | "burst"
   ): Promise<void> {
     setBusy(true);
     try {
@@ -362,10 +386,13 @@ export default function App() {
         status?: string;
         reason?: string;
         killSwitchTripped?: boolean;
+        sessionQuarantined?: boolean;
       };
 
-      if (res.status === 200) {
-        showToast("ok", `Allowed: ${json.reason ?? "OK"} (PII scrubbed)`);
+      if (json.status === "DEDUPED") {
+        showToast("ok", json.reason ?? "Burst deduped cleanly — only 1 approval created.");
+      } else if (res.status === 200) {
+        showToast("ok", `Allowed: ${json.reason ?? "OK"} (PII & local IDs scrubbed)`);
       } else if (res.status === 202) {
         showToast(
           "warn",
@@ -374,7 +401,7 @@ export default function App() {
       } else {
         showToast(
           "err",
-          `${json.killSwitchTripped ? "Kill-switch tripped — " : ""}${json.reason ?? "Blocked by firewall"}`
+          `${json.killSwitchTripped ? "Main switch tripped — " : json.sessionQuarantined ? "Session isolated — " : ""}${json.reason ?? "Blocked by Fusebox"}`
         );
       }
       await fetchAll();
@@ -398,11 +425,19 @@ export default function App() {
     const endpoint =
       modalMode === "freeze"
         ? "/api/kill-switch/freeze"
-        : "/api/kill-switch/reset";
+        : modalMode === "unblock"
+          ? "/api/sessions/unblock"
+          : "/api/kill-switch/reset";
     try {
       const res = await fetch(`${GATEWAY_URL}${endpoint}`, {
         method: "POST",
-        headers: { "x-admin-token": adminToken.trim() },
+        headers: {
+          "x-admin-token": adminToken.trim(),
+          ...(modalMode === "unblock" ? { "content-type": "application/json" } : {}),
+        },
+        ...(modalMode === "unblock"
+          ? { body: JSON.stringify({ bucket: unblockBucket }) }
+          : {}),
       });
       const json = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok) {
@@ -412,12 +447,15 @@ export default function App() {
       showToast(
         modalMode === "freeze" ? "warn" : "ok",
         modalMode === "freeze"
-          ? "Kill-switch engaged — agent is frozen."
-          : "Kill-switch reset — firewall is armed again."
+          ? "Main switch engaged — all AI calls frozen."
+          : modalMode === "unblock"
+            ? `Session ${unblockBucket ?? ""} unblocked.`
+            : "Main switch & quarantined sessions reset."
       );
       setResetOpen(false);
       setAdminToken("");
       setResetError(null);
+      setUnblockBucket(null);
       await fetchAll();
     } catch {
       setResetError(`Could not reach gateway server at ${GATEWAY_URL}.`);
@@ -439,16 +477,12 @@ export default function App() {
       <aside className="sidebar">
         <div className="brand">
           <div className="brand-mark">
-            <svg width="22" height="22" viewBox="0 0 32 32" fill="none">
-              <path d="M5.5 8.6H17.8L12.9 23.4H7.2L10.5 13.5H5.5V8.6Z" fill="#FFFFFF" />
-              <path
-                d="M26.5 23.4H14.2L19.1 8.6H24.8L21.5 18.5H26.5V23.4Z"
-                fill="#FFFFFF"
-                fillOpacity="0.86"
-              />
+            <svg width="20" height="20" viewBox="0 0 32 32" fill="none">
+              <rect x="8.5" y="5.5" width="15" height="21" rx="3.2" stroke="#FFFFFF" strokeWidth="2.3" />
+              <path d="M17.3 10.2L12.5 16.6H16.2L14.7 21.8L19.5 15.4H15.8L17.3 10.2Z" fill="#FFFFFF" />
             </svg>
           </div>
-          <span className="brand-name">AgentGuard</span>
+          <span className="brand-name">Fusebox</span>
         </div>
 
         <div className="search-box">
@@ -558,7 +592,7 @@ export default function App() {
             <button className="icon-circle" onClick={() => setTab("audit")} aria-label="Audit Feed">
               <ChevronRight size={14} />
             </button>
-            <span>AgentGuard</span>
+            <span>Fusebox</span>
             <span style={{ color: "var(--text-muted)" }}>/</span>
             <span style={{ color: "var(--text-primary)", fontWeight: 500, textTransform: "capitalize" }}>
               {tab}
@@ -623,6 +657,34 @@ export default function App() {
               </button>
             </div>
           </div>
+
+          {quarantined.length > 0 && (
+            <section className="panel" style={{ borderColor: "rgba(251,191,36,0.28)", padding: "14px 18px" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                  <span className="status-badge s-pause">
+                    <span className="dot" />
+                    {quarantined.length} Isolated Breaker{quarantined.length === 1 ? "" : "s"}
+                  </span>
+                  <span style={{ fontSize: 12.5, color: "#b8b8c4" }}>
+                    Other customers are still running normally.
+                  </span>
+                </div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  {quarantined.map((q) => (
+                    <button
+                      key={q.bucket}
+                      className="btn-ghost"
+                      title={q.reason}
+                      onClick={() => openGuardModal("unblock", q.bucket)}
+                    >
+                      <span className="mono">{q.bucket}</span> · Unblock
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </section>
+          )}
 
           {tab === "dashboard" && (
             <>
@@ -716,9 +778,14 @@ export default function App() {
                       <h2 className="panel-title">Attack Simulator</h2>
                       <div className="panel-sub">Fires real requests at {GATEWAY_URL.replace(/^https?:\/\//, "")}</div>
                     </div>
-                    <span className="kbd" style={{ padding: "5px 9px", fontSize: 11 }}>
-                      Live API
-                    </span>
+                    <button
+                      className="btn-ghost"
+                      disabled={busy}
+                      onClick={() => void runScenario("burst")}
+                      style={{ padding: "5px 10px", fontSize: 11.5 }}
+                    >
+                      Test 5x Burst
+                    </button>
                   </div>
 
                   <div className="sim-grid">
@@ -882,9 +949,14 @@ export default function App() {
                   <div className="sim-hint" style={{ marginTop: 8 }}>Enforced inside Postgres using FOR UPDATE row locks — immune to race conditions.</div>
                 </div>
                 <div className="sim-card" style={{ cursor: "default" }}>
-                  <div className="sim-hint">Layer 4 · Outbound DLP</div>
-                  <div className="sim-val">PII Scrubber</div>
-                  <div className="sim-hint" style={{ marginTop: 8 }}>Masks emails, phone numbers, and API keys before tool results return to Groq.</div>
+                  <div className="sim-hint">Layer 4 · Regional DLP</div>
+                  <div className="sim-val">IN + UAE Scrubber</div>
+                  <div className="sim-hint" style={{ marginTop: 8 }}>Masks emails, +91/+971 phones, UPI IDs, Aadhaar, PAN, Emirates IDs, and API keys.</div>
+                </div>
+                <div className="sim-card" style={{ cursor: "default" }}>
+                  <div className="sim-hint">Layer 5 · Fusebox</div>
+                  <div className="sim-val">Session Quarantine</div>
+                  <div className="sim-hint" style={{ marginTop: 8 }}>Bad users trip only their own breaker — keeping the rest of the store live.</div>
                 </div>
               </div>
             </section>
@@ -1031,13 +1103,19 @@ export default function App() {
         >
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h3>
-              {modalMode === "freeze" ? "Freeze AI Agent" : "Reset Kill-Switch"}
+              {modalMode === "freeze"
+                ? "Trip Main Switch"
+                : modalMode === "unblock"
+                  ? `Unblock Session ${unblockBucket ?? ""}`
+                  : "Reset Main Switch"}
             </h3>
             <p>
               Enter your server&apos;s <span className="mono">ADMIN_RESET_TOKEN</span> to{" "}
               {modalMode === "freeze"
                 ? "immediately lock out all AI tool calls."
-                : "re-arm the firewall."}{" "}
+                : modalMode === "unblock"
+                  ? "re-enable this isolated session while keeping Fusebox armed."
+                  : "re-arm the main switch and clear quarantined sessions."}{" "}
               This secret stays strictly on your machine and is never stored in browser code.
             </p>
             <input
@@ -1070,7 +1148,11 @@ export default function App() {
                 disabled={busy}
                 onClick={() => void submitGuardAction()}
               >
-                {modalMode === "freeze" ? "Freeze Now" : "Re-Arm Firewall"}
+                {modalMode === "freeze"
+                  ? "Freeze Now"
+                  : modalMode === "unblock"
+                    ? "Unblock Session"
+                    : "Re-Arm Fusebox"}
               </button>
             </div>
           </div>
