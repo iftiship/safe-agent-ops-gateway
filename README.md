@@ -1,75 +1,60 @@
-# Fusebox — Zero-Trust AI Agent Circuit Breaker
+# Fusebox
 
+**A safety switch for AI agents.**  
 *One bad user flips one breaker — the rest of your store keeps running.*
 
-**Fusebox** is a safety layer that sits between AI support agents and your company's real money and database. It lets bots handle routine lookups automatically, asks a human on **Telegram** before issuing refunds, hides sensitive **India & UAE** customer data, and isolates abusive sessions — **containing the blast radius of prompt injections, runaway loops, and double-refunds.**
-
-Built with **TypeScript · Node.js · Express · Official MCP SDK · Supabase Postgres · Groq · Telegram Bot API · React (Vite)**.
+AI support bots are helpful until one gets tricked into refunding ₹25,000, deleting a customer, or leaking private data. **Fusebox** sits between your AI agent and your real database so routine tasks run automatically, money-moving actions wait for **your tap on Telegram**, and bad behavior gets stopped cleanly.
 
 ---
 
-## How It Protects You (Plain English)
+## Demo & Explainer *(coming soon)*
 
-| Protection | What Happens |
-|---|---|
-| **No Rogue Refunds** | Every refund checks real order data, requires a reason that fits the order's status (`PENDING`, `SHIPPED`, or `DELIVERED`), and pauses for **1-tap Telegram approval** (2-minute expiry). |
-| **Hard ₹5,000 Daily Cap** | Enforced inside Postgres with atomic locks — even simultaneous clicks can never double-refund or cross the daily cap. |
-| **One Bad User ≠ Total Outage** | When callers pass a stable `sessionId`, an abusive chat or refund loop flips **only that user's breaker** (15-min auto-expiry). The store-wide **Main Switch** is reserved for emergencies, cap breaches, or manual freeze. |
-| **India + UAE Privacy Scrubbing** | Masks emails, `+91` / `+971` / `05x` / `04` phones, **UPI IDs**, **Aadhaar** (Verhoeff checksum), **PAN**, **Emirates IDs**, and secret keys before replies reach the AI. |
-| **Blast-Radius Containment** | Blocks forbidden actions (`delete_customer`), oversized refunds, and malformed payloads before they touch your database. |
-| **Zero Admin Keys in the AI** | The AI agent reaches your store data and tools only through the locked gateway URL and **never holds database, admin, or Telegram keys**. *(The demo agent holds only `GROQ_API_KEY` + its scoped `AGENT_API_TOKEN`.)* |
+> 🎬 **Quick Demo GIF** — *(drop link/GIF here once recorded)*  
+> 🎥 **2-Min Explainer Video** — *(drop YouTube/Loom/MP4 link here once uploaded)*
 
 ---
 
-## Architecture
+## How It Works (in 10 seconds)
 
 ```mermaid
 flowchart LR
-    A["AI Agent<br/>(Groq / Claude / Cursor)"] -->|"Bearer AGENT_API_TOKEN<br/>or MCP stdio"| G["Fusebox Gateway<br/>(Express + MCP SDK)"]
-    G --> Z["1. Schema Guard<br/>(Zod .strict())"]
-    Z --> P["2. Policy Engine<br/>(Deterministic Rules)"]
-    P -->|"ALLOW"| D["PII / ID Scrubber<br/>(IN + UAE DLP)"]
-    P -->|"PAUSE"| T["Telegram Bot<br/>1-Tap Approve/Reject"]
-    P -->|"BLOCK"| K["Session Breaker<br/>or Main Switch"]
-    T -->|"Atomic FOR UPDATE"| DB[("Supabase Postgres<br/>+ Realtime")]
-    D --> DB
-    K --> DB
-    DB -->|"Read-only RLS"| UI["React Ops Dashboard<br/>(Live Telemetry)"]
+    A["AI Agent"] --> G["Fusebox"]
+    G -->|"Safe lookup"| OK["✅ Allowed<br/>(private info masked)"]
+    G -->|"Valid refund"| T["⏸️ Telegram Approval<br/>(1-tap, 2-min timer)"]
+    G -->|"Attack / loop"| B["🛑 Blocked<br/>(bad session paused)"]
 ```
 
-> **Core principle:** *AI behavior is probabilistic; gateway rules are deterministic.*  
-> Prompt injections can still trick an LLM into *asking* for something dangerous — Fusebox ensures the request can't execute.
+1. **The AI asks Fusebox** instead of touching your database directly.
+2. **Safe requests go through** — emails, phone numbers, UPI IDs, Aadhaar, PAN, Emirates IDs, and secret keys are masked first.
+3. **Refunds pause for you** — you get **Approve / Reject** buttons on Telegram. Buttons expire in 2 minutes and can never be tapped twice.
+4. **Attacks get contained** — oversized refunds, forbidden deletes, and refund loops get blocked. With a stable `sessionId` per customer, **only that user is paused** (15-min auto-expiry), while everyone else keeps shopping.
 
 ---
 
-## Project Structure
+## What Fusebox Stops
 
-```text
-safe-agent-ops-gateway/
-├── src/
-│   ├── store.ts          # Mock sneaker store (offline unit tests)
-│   ├── schemas.ts        # Strict Zod tool schemas & policy codes
-│   ├── policy.ts         # Deterministic policy engine & status checks
-│   ├── redact.ts         # India + UAE PII/ID & secret scrubber (DLP)
-│   ├── db.ts             # Server-only Supabase client + atomic RPC helpers
-│   ├── gateway.ts        # Core pipeline (Zod → Rate Limit → Policy → DLP → HITL)
-│   ├── telegram.ts       # Telegram long-polling + 1-tap Approve/Reject
-│   ├── server.ts         # Express API, token/HMAC auth, demo simulator routes
-│   ├── mcp-server.ts     # Official @modelcontextprotocol/sdk stdio server
-│   ├── agent.ts          # Demo Groq support agent (per-customer session IDs)
-│   ├── test-suite.ts     # 60 live tests + 32 offline unit tests (--unit)
-│   └── test-race.ts      # Standalone Postgres concurrency proof
-├── supabase/migrations/  # 001–005 (schema, midnight reset, locks, dedupe, quarantine)
-└── dashboard/            # Vite + React + TypeScript + Supabase Realtime UI
-```
+- **Rogue or double refunds** — verifies the order exists, checks the reason fits the order's status (`PENDING`, `SHIPPED`, or `DELIVERED`), and prevents duplicate clicks with Postgres locks.
+- **Overspending** — enforces a hard **₹5,000 daily cap** inside the database.
+- **Data leaks (India + UAE)** — scrubs emails, `+91` / `+971` / `05x` / `04` phones, UPI IDs, Aadhaar *(Verhoeff checksum)*, PAN, Emirates IDs, and API keys.
+- **Prompt injection blast radius** — an LLM can still be tricked into *asking* for something bad, but Fusebox deterministically stops it from running.
+- **Key exposure** — the AI reaches your store data and tools only through the gateway and **never holds database, admin, or Telegram keys**. *(The demo agent holds only `GROQ_API_KEY` + its scoped `AGENT_API_TOKEN`.)*
 
 ---
 
-## Quick Start
+## Quick Stats
 
-### 1. Configure Environment (Backend & Dashboard)
+- **60** live end-to-end security & concurrency tests (`npm test`)
+- **32** offline unit & DLP tests running on every push via GitHub Actions (`npm run test:unit`)
+- **Stack:** TypeScript · Express · Official MCP SDK · Supabase Postgres · Groq · Telegram Bot API · React (Vite)
+
+---
+
+<details>
+<summary><strong>🛠️ Setup & Run Locally (click to expand)</strong></summary>
+
+### 1. Create your `.env` files
 ```bash
-# Backend (.env)
+# Backend
 cp .env.example .env
 # Fill in: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, TELEGRAM_BOT_TOKEN,
 # TELEGRAM_ALLOWED_USER_ID, GROQ_API_KEY, ADMIN_RESET_TOKEN, AGENT_API_TOKEN
@@ -77,22 +62,21 @@ cp .env.example .env
 #   SESSION_ID_SECRET       — HMAC secret to prevent spoofing x-session-id
 #   ENABLE_DEMO_SCENARIOS   — set "true" locally for dashboard simulator buttons
 
-# Dashboard (dashboard/.env)
+# Dashboard
 cp dashboard/.env.example dashboard/.env
 # Fill in: VITE_SUPABASE_URL, VITE_SUPABASE_PUBLISHABLE_KEY (safe public key)
 ```
 
-### 2. Apply Database Migrations (in order)
-Run all five files in your Supabase SQL editor:
+### 2. Run SQL migrations in Supabase (in order)
 1. `supabase/migrations/001_initial_schema.sql`
 2. `supabase/migrations/002_midnight_cap_and_audit_fixes.sql`
 3. `supabase/migrations/003_atomic_rate_limit_and_partial_refunds.sql`
 4. `supabase/migrations/004_dedupe_sliding_window_and_pending_status.sql`
 5. `supabase/migrations/005_session_quarantine.sql`
 
-### 3. Install & Start
+### 3. Start backend & dashboard
 ```bash
-# Terminal 1 — Backend gateway + Telegram approval poller
+# Terminal 1 — Gateway + Telegram approval bot
 npm install
 npm run server          # http://localhost:3000
 
@@ -102,13 +86,12 @@ npm install
 npm run dev             # http://localhost:5173
 ```
 
-### 4. Run the Demo AI Agent
+### 4. Try the demo AI agent
 ```bash
-# Pass a stable --session ID per customer so repeat abuse isolates only that user
 npm run agent -- --session=cust-42 "Where is my order ORD-105?"
 ```
 
-### 5. Plug Into Claude Desktop / Cursor (Official MCP)
+### 5. Plug into Claude Desktop / Cursor (MCP)
 ```json
 {
   "mcpServers": {
@@ -119,34 +102,56 @@ npm run agent -- --session=cust-42 "Where is my order ORD-105?"
   }
 }
 ```
-> **Note:** Uses the full path to `mcp-server.ts` so clients that ignore `cwd` (like Claude Desktop) still load `.env` from the project root automatically. Keep `npm run server` running alongside MCP so Telegram **Approve / Reject** button taps are received and processed. Set `MCP_SESSION_ID` in `.env` if you want a named session bucket for MCP calls.
+*Use the full path so clients that ignore `cwd` (like Claude Desktop) still load `.env` from the project root. Keep `npm run server` running alongside MCP so Telegram button taps are processed. Set `MCP_SESSION_ID` in `.env` for a named MCP session bucket.*
 
----
+</details>
 
-## Automated Security Tests
+<details>
+<summary><strong>🧪 Test Suite & Proof Points (click to expand)</strong></summary>
 
 ```bash
 npm run typecheck   # Strict TypeScript check
-npm run test:unit   # 32 offline unit & DLP tests (also runs in GitHub Actions CI)
-npm test            # 60 full tests (Zod, Policy, DLP, Express auth, live Supabase races)
-npm run test:race   # Standalone double-tap & concurrent spend-cap proof
+npm run test:unit   # 32 offline unit & DLP tests (runs in GitHub Actions)
+npm test            # 60 full tests (Zod, Policy, DLP, HTTP auth, live Supabase races)
+npm run test:race   # Standalone double-tap & cap-race proof
 ```
 
-Verified highlights:
-- `10×` simultaneous identical refunds → **1 approval row created, 9 reused** (partial unique index blocks raw duplicate `23505`)
-- `30×` write burst or `₹25k` injection on a named session → **isolates only that session** (15-min auto-expiry); good customers keep working
+- `10×` identical refunds at once → **1 approval created, 9 reused**
+- `30×` write burst or `₹25k` attack on a named session → **only that session paused** (15-min auto-expiry)
 - `25×` read lookups → **20 allowed, 5 throttled without freezing the store**
-- `15×` rotating spoofed session-ID writes → **stopped by global write ceiling (`≤ 12`), flips Main Switch**
-- `5×` simultaneous Approve taps → **1 refunded, 4 rejected (`ALREADY_DECIDED`)**
-- `5×` parallel `₹1,500` refunds with `₹3,000` left → **2 succeeded, 3 blocked (`CAP_EXCEEDED` → Main Switch)**
-- True sliding window verified across rolling boundaries; malformed JSON → `400`, >32kb → `413`
+- `15×` rotating spoofed session writes → **stopped by global ceiling (`≤ 12`), trips Main Switch**
+- `5×` simultaneous Approve taps → **1 refunded, 4 rejected**
+- `5×` parallel `₹1,500` refunds with `₹3,000` left → **2 succeeded, 3 blocked**
 
-> **Demo note on RLS:** `audit_logs`, `approval_requests`, `gateway_state`, and `quarantined_sessions` allow read-only `anon` access so the demo dashboard displays live telemetry without login. Put **Supabase Auth** in front of those policies before using real customer data (`orders` and `rate_limit_events` have zero public access).
+</details>
+
+<details>
+<summary><strong>📁 Project Structure (click to expand)</strong></summary>
+
+```text
+safe-agent-ops-gateway/
+├── src/
+│   ├── store.ts          # Mock sneaker store (offline tests)
+│   ├── schemas.ts        # Strict Zod input validation
+│   ├── policy.ts         # Deterministic rules & status checks
+│   ├── redact.ts         # India + UAE privacy scrubber
+│   ├── db.ts             # Supabase client & atomic DB functions
+│   ├── gateway.ts        # Main firewall pipeline
+│   ├── telegram.ts       # 1-tap Telegram approvals & alerts
+│   ├── server.ts         # Express API, auth & demo simulator
+│   ├── mcp-server.ts     # Official MCP stdio server
+│   ├── agent.ts          # Demo Groq support agent
+│   ├── test-suite.ts     # 60 live + 32 unit tests
+│   └── test-race.ts      # Concurrency proof
+├── supabase/migrations/  # 001–005 SQL migrations
+└── dashboard/            # React + Vite Realtime dashboard
+```
+
+</details>
 
 ---
 
-## Production Roadmap
-- Add Supabase Auth in front of dashboard read tables.
-- Replace Postgres rate-limit event rows with **Redis / Upstash** for high-throughput multi-region scale.
-- Swap regex DLP for **Microsoft Presidio** / `libphonenumber-js` for global PII coverage.
-- Deploy gateway (Railway/Render/Fly.io) and dashboard (Vercel) for a live public demo URL.
+## Honest Notes & Roadmap
+
+- **Demo database access:** `audit_logs`, `approval_requests`, `gateway_state`, and `quarantined_sessions` are read-only public so the demo dashboard works without login. Add **Supabase Auth** before using real customer data (`orders` and `rate_limit_events` have zero public access).
+- **Next steps:** Live public deploy (Railway/Render + Vercel), Redis/Upstash rate limiting for multi-region scale, and Microsoft Presidio / `libphonenumber-js` for global PII coverage.
