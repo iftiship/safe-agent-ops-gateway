@@ -62,7 +62,7 @@ export async function sendApprovalPrompt(
   const { allowedUserId } = getTelegramConfig();
 
   const text = [
-    "🛡️ <b>Approval Needed — Refund Request</b>",
+    "⚡ <b>Fusebox — Approval Needed</b>",
     "",
     `<b>Order:</b> <code>${escapeHtml(req.orderId)}</code>`,
     `<b>Amount:</b> ₹${req.amount}`,
@@ -106,11 +106,11 @@ export async function sendKillSwitchAlert(reason: string): Promise<void> {
     chat_id: allowedUserId,
     parse_mode: "HTML",
     text: [
-      "🚨 <b>KILL-SWITCH TRIPPED</b>",
+      "🚨 <b>FUSEBOX — BREAKER TRIPPED</b>",
       "",
       `<b>Reason:</b> ${escapeHtml(reason)}`,
       "",
-      "🔒 The AI agent is now frozen until you manually reset it.",
+      "🔒 Blocked safely until you unblock or reset it.",
     ].join("\n"),
   });
 }

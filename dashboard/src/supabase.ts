@@ -59,3 +59,10 @@ export interface ApprovalRequestRow {
   created_at: string;
   decided_at: string | null;
 }
+
+export interface QuarantinedSessionRow {
+  bucket: string;
+  reason: string;
+  quarantined_at: string;
+  expires_at: string | null;
+}

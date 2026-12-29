@@ -60,6 +60,8 @@ export interface RateLimitResult {
   allowed: boolean;
   code: string;
   trip_kill_switch: boolean;
+  session_quarantined?: boolean;
+  bucket?: string;
   reason?: string;
   count: number;
 }
@@ -175,6 +177,43 @@ export async function checkAndRecordRateLimitInDb(opts: {
   return data as RateLimitResult;
 }
 
+export async function quarantineSessionInDb(
+  bucket: string,
+  reason: string,
+  ttlSeconds: number | null = null
+): Promise<void> {
+  const supabase = getSupabaseClient();
+  const { error } = await supabase.rpc("quarantine_session", {
+    p_bucket: bucket,
+    p_reason: reason,
+    p_ttl_seconds: ttlSeconds,
+  });
+
+  if (error) throw error;
+}
+
+export async function unblockSessionInDb(bucket: string): Promise<void> {
+  const supabase = getSupabaseClient();
+  const { error } = await supabase
+    .from("quarantined_sessions")
+    .delete()
+    .eq("bucket", bucket);
+
+  if (error) throw error;
+
+  await supabase
+    .from("rate_limit_events")
+    .delete()
+    .eq("bucket", bucket);
+
+  await logAuditEventInDb({
+    tool: "system",
+    verdict: "KILL_SWITCH_RESET",
+    reason: `Operator unblocked quarantined session ${bucket}`,
+    payload: { bucket },
+  });
+}
+
 export async function resetKillSwitchInDb(): Promise<void> {
   const supabase = getSupabaseClient();
   const nowIso = new Date().toISOString();
@@ -191,17 +230,18 @@ export async function resetKillSwitchInDb(): Promise<void> {
 
   if (error) throw error;
 
-  // Clear sliding-window rate events so resetting cleanly clears prior bursts
-  const { error: rlErr } = await supabase
-    .from("rate_limit_events")
-    .delete()
-    .gte("id", 0);
-  if (rlErr) throw rlErr;
+  // Clear sliding-window rate events AND quarantined sessions so master reset re-arms cleanly
+  const [rlRes, qRes] = await Promise.all([
+    supabase.from("rate_limit_events").delete().gte("id", 0),
+    supabase.from("quarantined_sessions").delete().neq("bucket", ""),
+  ]);
+  if (rlRes.error) throw rlRes.error;
+  if (qRes.error) throw qRes.error;
 
   await logAuditEventInDb({
     tool: "system",
     verdict: "KILL_SWITCH_RESET",
-    reason: "Human manually reset the kill-switch",
+    reason: "Human manually reset the Fusebox main switch",
     payload: {},
   });
 }

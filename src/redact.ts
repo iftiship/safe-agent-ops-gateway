@@ -23,6 +23,19 @@ const UAE_INTL_PHONE_REGEX =
 // Matches local UAE mobile numbers: 050 123 4567, 052-123-4567, 0551234567, etc.
 const UAE_LOCAL_PHONE_REGEX = /\b05[024568][\s-]?\d{3}[\s-]?\d{4}\b/g;
 
+// Matches Indian UPI Virtual Payment Addresses (must run BEFORE EMAIL_REGEX)
+const UPI_ID_REGEX =
+  /\b[a-zA-Z0-9._-]+@(?:upi|okaxis|okhdfcbank|okicici|oksbi|ybl|ibl|axl|paytm|ptsbi|ptaxis|ptyes|pthdfc|apl|waicici|wahdfcbank|wasbi|waaxis|jio|freecharge|airtel|icici|hdfcbank|sbi|kotak|fbl|postbank|federal|indus|rbl|yesbank|barodampay|idfcbank)\b/gi;
+
+// Matches Indian PAN cards (5 uppercase letters + 4 digits + 1 uppercase letter)
+const PAN_REGEX = /\b[A-Z]{5}\d{4}[A-Z]\b/g;
+
+// Matches UAE Emirates IDs (784-YYYY-NNNNNNN-N with optional dashes/spaces)
+const EMIRATES_ID_REGEX = /\b784[\s-]?\d{4}[\s-]?\d{7}[\s-]?\d\b/g;
+
+// Matches Indian Aadhaar numbers (12 digits starting with 2-9, grouped 4-4-4 or contiguous)
+const AADHAAR_REGEX = /(?<!\+)\b[2-9]\d{3}[\s-]?\d{4}[\s-]?\d{4}\b/g;
+
 export function redactString(input: string): string {
   let out = input;
 
@@ -30,9 +43,13 @@ export function redactString(input: string): string {
     out = out.replace(pattern, "[REDACTED_SECRET]");
   }
 
+  out = out.replace(UPI_ID_REGEX, "[REDACTED_UPI]");
   out = out.replace(EMAIL_REGEX, "$1***@$2");
+  out = out.replace(EMIRATES_ID_REGEX, "[REDACTED_EMIRATES_ID]");
   out = out.replace(UAE_INTL_PHONE_REGEX, "[REDACTED_PHONE]");
   out = out.replace(UAE_LOCAL_PHONE_REGEX, "[REDACTED_PHONE]");
+  out = out.replace(AADHAAR_REGEX, "[REDACTED_AADHAAR]");
+  out = out.replace(PAN_REGEX, "[REDACTED_PAN]");
   out = out.replace(PHONE_REGEX, "[REDACTED_PHONE]");
 
   return out;

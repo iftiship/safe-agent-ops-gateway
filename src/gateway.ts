@@ -5,6 +5,7 @@ import {
   getGatewayStateFromDb,
   getOrderFromDb,
   logAuditEventInDb,
+  quarantineSessionInDb,
   tripKillSwitchInDb,
   type DbApprovalRequest,
 } from "./db.js";
@@ -38,6 +39,8 @@ export type GatewayResponse =
       status: "BLOCKED" | "REJECTED_ZOD";
       reason: string;
       killSwitchTripped: boolean;
+      sessionQuarantined?: boolean;
+      bucket?: string;
     };
 
 export interface GatewayOptions {
@@ -105,18 +108,22 @@ export async function handleToolCall(
     globalMaxWrites: GLOBAL_MAX_WRITES_PER_WINDOW,
   });
   if (!rateCheck.allowed) {
-    const reason = rateCheck.reason ?? "Blocked by gateway rate limit";
+    const reason = rateCheck.reason ?? "Blocked by Fusebox rate limit";
     const tripped = rateCheck.trip_kill_switch;
+    const quarantined = Boolean(rateCheck.session_quarantined);
 
     await logAuditEventInDb({
       tool: call.tool,
       verdict: "BLOCK",
       reason,
-      payload: redactValue(call.args),
+      payload: redactValue({
+        ...call.args,
+        ...(quarantined ? { sessionQuarantined: true, bucket } : {}),
+      }),
       tripKillSwitch: tripped,
     });
 
-    if (tripped && options.onKillSwitchTripped) {
+    if ((tripped || quarantined) && options.onKillSwitchTripped) {
       try {
         await options.onKillSwitchTripped(reason);
       } catch (err) {
@@ -129,6 +136,8 @@ export async function handleToolCall(
       status: "BLOCKED",
       reason,
       killSwitchTripped: tripped,
+      sessionQuarantined: quarantined,
+      bucket: quarantined ? bucket : undefined,
     };
   }
 
@@ -257,25 +266,41 @@ export async function handleToolCall(
     };
   }
 
-  // BLOCK verdict (optionally trips the persistent DB kill-switch!)
-  const shouldTrip =
-    decision.verdict === "BLOCK" && decision.tripKillSwitch;
+  // BLOCK verdict:
+  // - Store-wide cap breaches (or anonymous "default" sessions) flip the Main Switch.
+  // - Severe policy attacks from a named session quarantine ONLY that user's breaker!
+  const isSevere = decision.verdict === "BLOCK" && decision.tripKillSwitch;
+  const isDailyCapBreach =
+    decision.verdict === "BLOCK" &&
+    decision.reason.startsWith("Daily cap exceeded");
+  const shouldQuarantineSession =
+    isSevere && !isDailyCapBreach && bucket !== "default";
+  const shouldTripMainSwitch = isSevere && !shouldQuarantineSession;
 
-  if (shouldTrip) {
+  if (shouldQuarantineSession) {
+    await quarantineSessionInDb(bucket, decision.reason, null);
+  } else if (shouldTripMainSwitch) {
     await tripKillSwitchInDb(decision.reason);
   }
+
+  const loggedReason = shouldQuarantineSession
+    ? `Session ${bucket} quarantined: ${decision.reason}`
+    : decision.reason;
 
   await logAuditEventInDb({
     tool: call.tool,
     verdict: "BLOCK",
-    reason: decision.reason,
-    payload: redactValue(call.args),
-    tripKillSwitch: shouldTrip,
+    reason: loggedReason,
+    payload: redactValue({
+      ...call.args,
+      ...(shouldQuarantineSession ? { sessionQuarantined: true, bucket } : {}),
+    }),
+    tripKillSwitch: shouldTripMainSwitch,
   });
 
-  if (shouldTrip && options.onKillSwitchTripped) {
+  if ((shouldTripMainSwitch || shouldQuarantineSession) && options.onKillSwitchTripped) {
     try {
-      await options.onKillSwitchTripped(decision.reason);
+      await options.onKillSwitchTripped(loggedReason);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       console.error("[TELEGRAM ALERT ERROR]", msg);
@@ -284,7 +309,9 @@ export async function handleToolCall(
 
   return {
     status: "BLOCKED",
-    reason: decision.reason,
-    killSwitchTripped: shouldTrip,
+    reason: loggedReason,
+    killSwitchTripped: shouldTripMainSwitch,
+    sessionQuarantined: shouldQuarantineSession,
+    bucket: shouldQuarantineSession ? bucket : undefined,
   };
 }

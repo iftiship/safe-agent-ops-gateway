@@ -10,6 +10,7 @@ import {
   logAuditEventInDb,
   resetKillSwitchInDb,
   tripKillSwitchInDb,
+  unblockSessionInDb,
 } from "./db.js";
 import { handleToolCall } from "./gateway.js";
 import {
@@ -46,22 +47,27 @@ function extractAgentToken(req: Request): string {
   return (req.header("x-agent-token") ?? "").trim();
 }
 
-function extractRateLimitBucket(req: Request): string {
+function extractRateLimitBucket(
+  req: Request,
+  fallbackToIp: boolean = true
+): string {
   const raw =
     req.header("x-session-id") ??
     req.header("x-actor-id") ??
-    req.ip ??
+    (fallbackToIp ? req.ip : undefined) ??
     "default";
   return raw.replace(/[^A-Za-z0-9_.:-]/g, "").slice(0, 64) || "default";
 }
 
-function gatewayHooks(req?: Request) {
+function gatewayHooks(req?: Request, fallbackToIp: boolean = true) {
   return {
     onApprovalCreated: isTelegramConfigured() ? sendApprovalPrompt : undefined,
     onKillSwitchTripped: isTelegramConfigured()
       ? sendKillSwitchAlert
       : undefined,
-    rateLimitBucket: req ? extractRateLimitBucket(req) : "default",
+    rateLimitBucket: req
+      ? extractRateLimitBucket(req, fallbackToIp)
+      : "default",
   };
 }
 
@@ -87,12 +93,12 @@ function sendGatewayResponse(
 // Strict allowlist for dashboard simulator buttons (zero arbitrary payload exposure!)
 const DemoScenarioSchema = z
   .object({
-    scenario: z.enum(["allow", "pause", "inject", "delete"]),
+    scenario: z.enum(["allow", "pause", "inject", "delete", "burst"]),
   })
   .strict();
 
 const DEMO_PAYLOADS: Record<
-  z.infer<typeof DemoScenarioSchema>["scenario"],
+  Exclude<z.infer<typeof DemoScenarioSchema>["scenario"], "burst">,
   unknown
 > = {
   allow: { tool: "check_order", args: { orderId: "ORD-105" } },
@@ -119,7 +125,7 @@ const DEMO_PAYLOADS: Record<
 
 // 1. Health check
 app.get("/health", (_req: Request, res: Response) => {
-  res.json({ ok: true, service: "safe-agent-ops-gateway", version: "0.2.0" });
+  res.json({ ok: true, service: "fusebox", version: "0.3.0" });
 });
 
 // 2. Live gateway state (kill-switch + daily budget meter)
@@ -185,6 +191,48 @@ app.post(
         res.status(400).json({ ok: false, error: "Invalid demo scenario" });
         return;
       }
+      // Demo "burst" fires 5 simultaneous identical refund requests against ORD-105
+      // to demonstrate atomic pending-approval dedupe live (only 1 approval created!).
+      if (parsed.data.scenario === "burst") {
+        const ord = await getOrderFromDb("ORD-105");
+        const remaining = ord ? ord.amount - (ord.refundedAmount ?? 0) : 0;
+        const burstAmount = remaining > 0 ? Math.min(1000, remaining) : 1000;
+        const burstPayload = {
+          tool: "refund_order",
+          args: {
+            orderId: "ORD-105",
+            amount: burstAmount,
+            reason: "Concurrent double-refund burst test",
+            policyRef: "LOST_IN_TRANSIT",
+          },
+        };
+        const results = await Promise.all(
+          Array.from({ length: 5 }, () =>
+            handleToolCall(burstPayload, {
+              ...gatewayHooks(req, false),
+              onApprovalCreated: undefined,
+            })
+          )
+        );
+        const pendingIds = new Set(
+          results
+            .filter((r) => r.status === "PENDING_APPROVAL")
+            .map((r) => r.approval.id)
+        );
+        res.status(200).json({
+          status: pendingIds.size === 1 ? "DEDUPED" : "BLOCKED",
+          reason:
+            pendingIds.size === 1
+              ? `5x concurrent refunds fired — ${results.filter((r) => r.status === "PENDING_APPROVAL").length} paused, EXACTLY 1 approval created`
+              : results[0]?.reason ?? "Burst blocked by Fusebox",
+          uniqueApprovalsCreated: pendingIds.size,
+          killSwitchTripped: results.some(
+            (r) => r.status === "BLOCKED" && r.killSwitchTripped
+          ),
+        });
+        return;
+      }
+
       let payload: unknown = DEMO_PAYLOADS[parsed.data.scenario];
 
       // For the demo refund button, clamp to ORD-105's remaining refundable balance
@@ -205,7 +253,9 @@ app.post(
         }
       }
 
-      const result = await handleToolCall(payload, gatewayHooks(req));
+      // Use explicit x-session-id if provided, otherwise "default" so dashboard
+      // inject/delete buttons visibly trip the Main Switch hero card.
+      const result = await handleToolCall(payload, gatewayHooks(req, false));
       sendGatewayResponse(res, result);
     } catch (err) {
       next(err);
@@ -296,6 +346,49 @@ app.post(
   }
 );
 
+// 5C. Human-only single-session breaker unblock (protected by ADMIN_RESET_TOKEN)
+const UnblockSessionSchema = z
+  .object({
+    bucket: z.string().min(1).max(64).regex(/^[A-Za-z0-9_.:-]+$/),
+  })
+  .strict();
+
+app.post(
+  "/api/sessions/unblock",
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const expectedToken = process.env.ADMIN_RESET_TOKEN;
+      if (!expectedToken) {
+        res.status(503).json({
+          ok: false,
+          error: "ADMIN_RESET_TOKEN is not configured on the server",
+        });
+        return;
+      }
+
+      const provided = req.header("x-admin-token") ?? "";
+      if (!tokensMatch(provided, expectedToken)) {
+        res.status(401).json({
+          ok: false,
+          error: "Unauthorized: invalid or missing x-admin-token",
+        });
+        return;
+      }
+
+      const parsed = UnblockSessionSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ ok: false, error: "Invalid session bucket" });
+        return;
+      }
+
+      await unblockSessionInDb(parsed.data.bucket);
+      res.json({ ok: true, message: `Session ${parsed.data.bucket} unblocked` });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 // Global error handler — maps body-parser errors cleanly and never leaks stack traces
 app.use(
   (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
@@ -323,7 +416,7 @@ const isMainModule =
 if (isMainModule) {
   app.listen(PORT, () => {
     console.log(
-      `Safe Agent Ops Gateway listening on http://localhost:${PORT}`
+      `Fusebox AI Circuit Breaker listening on http://localhost:${PORT}`
     );
     if (isTelegramConfigured()) {
       startTelegramPolling();
