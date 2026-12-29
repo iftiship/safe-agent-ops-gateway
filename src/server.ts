@@ -7,12 +7,14 @@ import { z } from "zod";
 import {
   getGatewayStateFromDb,
   getOrderFromDb,
+  getRecentWriteCountForBucketInDb,
   logAuditEventInDb,
   resetKillSwitchInDb,
   tripKillSwitchInDb,
   unblockSessionInDb,
 } from "./db.js";
 import { handleToolCall } from "./gateway.js";
+import { MAX_CALLS_PER_WINDOW, RATE_WINDOW_MS } from "./policy.js";
 import {
   isTelegramConfigured,
   sendApprovalPrompt,
@@ -47,26 +49,57 @@ function extractAgentToken(req: Request): string {
   return (req.header("x-agent-token") ?? "").trim();
 }
 
-function extractRateLimitBucket(
-  req: Request,
-  fallbackToIp: boolean = true
-): string {
-  const raw =
-    req.header("x-session-id") ??
-    req.header("x-actor-id") ??
-    (fallbackToIp ? req.ip : undefined) ??
-    "default";
-  return raw.replace(/[^A-Za-z0-9_.:-]/g, "").slice(0, 64) || "default";
+export function verifySignedSessionId(
+  sessionId: string,
+  signature: string,
+  secret: string
+): boolean {
+  if (!sessionId || !signature || !secret) return false;
+  const expected = crypto
+    .createHmac("sha256", secret)
+    .update(sessionId)
+    .digest("hex");
+  return tokensMatch(signature.trim().toLowerCase(), expected);
 }
 
-function gatewayHooks(req?: Request, fallbackToIp: boolean = true) {
+function sanitizeBucket(raw: string | undefined): string {
+  return (raw ?? "").replace(/[^A-Za-z0-9_.:-]/g, "").slice(0, 64) || "default";
+}
+
+function extractRateLimitBucket(
+  req: Request,
+  fallbackToIp: boolean = true,
+  enforceSignature: boolean = false
+): string {
+  const claimed = req.header("x-session-id") ?? req.header("x-actor-id");
+  const signingSecret = process.env.SESSION_ID_SECRET?.trim();
+
+  if (claimed) {
+    if (enforceSignature && signingSecret) {
+      const sig = req.header("x-session-sig") ?? "";
+      if (!verifySignedSessionId(claimed, sig, signingSecret)) {
+        // Untrusted / tampered session header — ignore it and pin to caller IP
+        return sanitizeBucket(fallbackToIp ? req.ip : "default");
+      }
+    }
+    return sanitizeBucket(claimed);
+  }
+
+  return sanitizeBucket(fallbackToIp ? req.ip : "default");
+}
+
+function gatewayHooks(
+  req?: Request,
+  fallbackToIp: boolean = true,
+  enforceSignature: boolean = false
+) {
   return {
     onApprovalCreated: isTelegramConfigured() ? sendApprovalPrompt : undefined,
     onKillSwitchTripped: isTelegramConfigured()
       ? sendKillSwitchAlert
       : undefined,
     rateLimitBucket: req
-      ? extractRateLimitBucket(req, fallbackToIp)
+      ? extractRateLimitBucket(req, fallbackToIp, enforceSignature)
       : "default",
   };
 }
@@ -164,7 +197,7 @@ app.post(
         return;
       }
 
-      const result = await handleToolCall(req.body, gatewayHooks(req));
+      const result = await handleToolCall(req.body, gatewayHooks(req, true, true));
       sendGatewayResponse(res, result);
     } catch (err) {
       next(err);
@@ -193,8 +226,26 @@ app.post(
       }
       // Demo "burst" fires 5 simultaneous identical refund requests against ORD-105
       // to demonstrate atomic pending-approval dedupe live (only 1 approval created!).
+      // Uses an isolated "demo-burst" bucket + cooldown guard so clicking twice never
+      // freezes the whole store, and keeps onApprovalCreated active so Telegram gets 1 card.
       if (parsed.data.scenario === "burst") {
-        const ord = await getOrderFromDb("ORD-105");
+        const burstBucket = "demo-burst";
+        const [st, recentWrites, ord] = await Promise.all([
+          getGatewayStateFromDb(),
+          getRecentWriteCountForBucketInDb(burstBucket, RATE_WINDOW_MS),
+          getOrderFromDb("ORD-105"),
+        ]);
+
+        if (!st.killSwitchActive && recentWrites + 5 > MAX_CALLS_PER_WINDOW) {
+          const waitSec = Math.ceil(RATE_WINDOW_MS / 1000);
+          res.status(429).json({
+            status: "COOLDOWN",
+            reason: `Burst test cooling down — wait ~${waitSec}s before firing another 5x burst (store stays armed)`,
+            killSwitchTripped: false,
+          });
+          return;
+        }
+
         const remaining = ord ? ord.amount - (ord.refundedAmount ?? 0) : 0;
         const burstAmount = remaining > 0 ? Math.min(1000, remaining) : 1000;
         const burstPayload = {
@@ -206,14 +257,16 @@ app.post(
             policyRef: "LOST_IN_TRANSIT",
           },
         };
+        const hooks = {
+          ...gatewayHooks(req, false),
+          rateLimitBucket: burstBucket,
+        };
         const results = await Promise.all(
-          Array.from({ length: 5 }, () =>
-            handleToolCall(burstPayload, {
-              ...gatewayHooks(req, false),
-              onApprovalCreated: undefined,
-            })
-          )
+          Array.from({ length: 5 }, () => handleToolCall(burstPayload, hooks))
         );
+        const pendingCount = results.filter(
+          (r) => r.status === "PENDING_APPROVAL"
+        ).length;
         const pendingIds = new Set(
           results
             .filter((r) => r.status === "PENDING_APPROVAL")
@@ -223,7 +276,7 @@ app.post(
           status: pendingIds.size === 1 ? "DEDUPED" : "BLOCKED",
           reason:
             pendingIds.size === 1
-              ? `5x concurrent refunds fired — ${results.filter((r) => r.status === "PENDING_APPROVAL").length} paused, EXACTLY 1 approval created`
+              ? `5x concurrent refunds fired — ${pendingCount} paused, EXACTLY 1 approval created${isTelegramConfigured() ? " (Telegram card sent)" : ""}`
               : results[0]?.reason ?? "Burst blocked by Fusebox",
           uniqueApprovalsCreated: pendingIds.size,
           killSwitchTripped: results.some(

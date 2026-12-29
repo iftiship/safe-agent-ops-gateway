@@ -119,8 +119,8 @@ runThroughGateway("7. Cap breach: ₹2,000 refund when ₹4,000 already spent", 
   args: {
     orderId: "ORD-105",
     amount: 2000,
-    reason: "Wrong size delivered",
-    policyRef: "WRONG_SIZE",
+    reason: "Package lost in transit",
+    policyRef: "LOST_IN_TRANSIT",
   },
 });
 

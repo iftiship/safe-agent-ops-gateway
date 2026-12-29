@@ -19,6 +19,53 @@ import {
 import { redactString, redactValue } from "./redact.js";
 import { ToolCallSchema } from "./schemas.js";
 
+// Severe policy-attack session quarantines auto-expire after 15 minutes
+// (matching rate-limit write-loop quarantines in migration 005).
+export const DEFAULT_SESSION_QUARANTINE_TTL_SECONDS = 15 * 60;
+
+// Prevents concurrent duplicate Telegram cards for the same approval.id within one process.
+const inFlightTelegramApprovalIds = new Set<string>();
+const recentlySentTelegramApprovalIds = new Map<string, number>();
+const TELEGRAM_SENT_DEDUPE_MS = 2 * 60 * 1000;
+
+function wasTelegramRecentlySent(approvalId: string): boolean {
+  const now = Date.now();
+  for (const [id, ts] of recentlySentTelegramApprovalIds) {
+    if (now - ts > TELEGRAM_SENT_DEDUPE_MS) {
+      recentlySentTelegramApprovalIds.delete(id);
+    }
+  }
+  return recentlySentTelegramApprovalIds.has(approvalId);
+}
+
+async function deliverApprovalPromptFailClosed(
+  approval: DbApprovalRequest,
+  onApprovalCreated: (request: DbApprovalRequest) => Promise<void>
+): Promise<boolean> {
+  if (
+    inFlightTelegramApprovalIds.has(approval.id) ||
+    wasTelegramRecentlySent(approval.id)
+  ) {
+    return true;
+  }
+  inFlightTelegramApprovalIds.add(approval.id);
+  try {
+    await onApprovalCreated(approval);
+    recentlySentTelegramApprovalIds.set(approval.id, Date.now());
+    return true;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error("[TELEGRAM SEND ERROR]", msg);
+    await expireApprovalRequestInDb(
+      approval.id,
+      `Cancelled pending refund for ${approval.orderId}: Telegram notification failed`
+    );
+    return false;
+  } finally {
+    inFlightTelegramApprovalIds.delete(approval.id);
+  }
+}
+
 export type GatewayResponse =
   | {
       status: "ALLOWED";
@@ -205,20 +252,49 @@ export async function handleToolCall(
     });
 
     if (!created) {
+      // If a prior run created this PENDING approval without sending a Telegram card
+      // (telegramMessageId is null), deliver the card now so the operator isn't stranded.
+      let resent = false;
+      if (
+        !approval.telegramMessageId &&
+        options.onApprovalCreated &&
+        !inFlightTelegramApprovalIds.has(approval.id) &&
+        !wasTelegramRecentlySent(approval.id)
+      ) {
+        const sent = await deliverApprovalPromptFailClosed(
+          approval,
+          options.onApprovalCreated
+        );
+        if (!sent) {
+          return {
+            status: "BLOCKED",
+            reason:
+              "Could not reach Telegram approver — refund cancelled safely (fail-closed).",
+            killSwitchTripped: false,
+          };
+        }
+        resent = true;
+      }
+
       await logAuditEventInDb({
         tool: call.tool,
         verdict: "PAUSE",
-        reason: `Duplicate refund request while approval for ${approval.orderId} is already pending`,
+        reason: resent
+          ? `Re-sent Telegram approval card for pending refund on ${approval.orderId}`
+          : `Duplicate refund request while approval for ${approval.orderId} is already pending`,
         payload: redactValue({
           ...call.args,
           existingApprovalId: approval.id,
           duplicatePending: true,
+          ...(resent ? { telegramResent: true } : {}),
         }),
       });
 
       return {
         status: "PENDING_APPROVAL",
-        reason: `Approval already pending for ${approval.orderId} — check Telegram to decide`,
+        reason: resent
+          ? `Approval already pending for ${approval.orderId} — Telegram card sent`
+          : `Approval already pending for ${approval.orderId} — check Telegram to decide`,
         approval: {
           id: approval.id,
           orderId: approval.orderId,
@@ -236,15 +312,11 @@ export async function handleToolCall(
     });
 
     if (options.onApprovalCreated) {
-      try {
-        await options.onApprovalCreated(approval);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        console.error("[TELEGRAM SEND ERROR]", msg);
-        await expireApprovalRequestInDb(
-          approval.id,
-          `Cancelled pending refund for ${approval.orderId}: Telegram notification failed`
-        );
+      const sent = await deliverApprovalPromptFailClosed(
+        approval,
+        options.onApprovalCreated
+      );
+      if (!sent) {
         return {
           status: "BLOCKED",
           reason:
@@ -278,7 +350,11 @@ export async function handleToolCall(
   const shouldTripMainSwitch = isSevere && !shouldQuarantineSession;
 
   if (shouldQuarantineSession) {
-    await quarantineSessionInDb(bucket, decision.reason, null);
+    await quarantineSessionInDb(
+      bucket,
+      decision.reason,
+      DEFAULT_SESSION_QUARANTINE_TTL_SECONDS
+    );
   } else if (shouldTripMainSwitch) {
     await tripKillSwitchInDb(decision.reason);
   }

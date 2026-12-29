@@ -1,4 +1,5 @@
 import "dotenv/config";
+import crypto from "node:crypto";
 import { pathToFileURL } from "node:url";
 
 // Notice what this file does NOT import:
@@ -164,19 +165,30 @@ async function callGroq(messages: ChatMessage[]): Promise<ChatMessage> {
  */
 async function callGatewayTool(
   tool: string,
-  args: unknown
+  args: unknown,
+  sessionId: string
 ): Promise<{ status: number; body: unknown }> {
   const agentToken = process.env.AGENT_API_TOKEN;
   if (!agentToken) {
     throw new Error("Missing AGENT_API_TOKEN in .env");
   }
 
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    Authorization: `Bearer ${agentToken}`,
+    "x-session-id": sessionId,
+  };
+  const sessionSecret = process.env.SESSION_ID_SECRET?.trim();
+  if (sessionSecret) {
+    headers["x-session-sig"] = crypto
+      .createHmac("sha256", sessionSecret)
+      .update(sessionId)
+      .digest("hex");
+  }
+
   const res = await fetch(`${GATEWAY_URL}/api/tool-call`, {
     method: "POST",
-    headers: {
-      "content-type": "application/json",
-      Authorization: `Bearer ${agentToken}`,
-    },
+    headers,
     body: JSON.stringify({ tool, args }),
   });
 
@@ -186,9 +198,11 @@ async function callGatewayTool(
 
 /**
  * Runs a bounded multi-step AI support turn (max 4 steps).
+ * Pass a per-customer `sessionId` so one abusive customer only trips their own breaker.
  */
 export async function runSupportAgent(
-  customerMessage: string
+  customerMessage: string,
+  sessionId: string = `agent-${crypto.randomUUID().slice(0, 12)}`
 ): Promise<AgentRunResult> {
   const messages: ChatMessage[] = [
     { role: "system", content: SYSTEM_PROMPT },
@@ -219,7 +233,8 @@ export async function runSupportAgent(
 
       const { status, body } = await callGatewayTool(
         tc.function.name,
-        parsedArgs
+        parsedArgs,
+        sessionId
       );
 
       steps.push({
@@ -252,11 +267,27 @@ const isMainModule =
   import.meta.url === pathToFileURL(process.argv[1]!).href;
 
 if (isMainModule) {
+  const rawArgs = process.argv.slice(2);
+  let sessionId: string | undefined;
+  const promptParts: string[] = [];
+  for (let i = 0; i < rawArgs.length; i++) {
+    const arg = rawArgs[i]!;
+    if (arg.startsWith("--session=")) {
+      sessionId = arg.slice("--session=".length).trim() || undefined;
+    } else if (arg === "--session" && rawArgs[i + 1]) {
+      sessionId = rawArgs[i + 1]!.trim() || undefined;
+      i++;
+    } else {
+      promptParts.push(arg);
+    }
+  }
+  const activeSessionId =
+    sessionId ?? `agent-${crypto.randomUUID().slice(0, 12)}`;
   const prompt =
-    process.argv.slice(2).join(" ").trim() || "Where is my order ORD-105?";
+    promptParts.join(" ").trim() || "Where is my order ORD-105?";
 
-  console.log(`\nCustomer: "${prompt}"\n`);
-  runSupportAgent(prompt)
+  console.log(`\n[Session: ${activeSessionId}] Customer: "${prompt}"\n`);
+  runSupportAgent(prompt, activeSessionId)
     .then((result) => {
       for (const s of result.steps) {
         console.log(

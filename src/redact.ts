@@ -12,16 +12,18 @@ const SECRET_PATTERNS: RegExp[] = [
   /Bearer\s+[A-Za-z0-9._-]{16,}/gi,
 ];
 
-// Matches 10-digit Indian phone numbers (with optional +91 / separators)
-const PHONE_REGEX = /(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b/g;
+// Matches 10-digit Indian phone numbers (with optional +91 / separators including dots)
+const PHONE_REGEX = /(?:\+91[\s.-]?)?[6-9]\d{4}[\s.-]?\d{5}\b/g;
 
 // Matches UAE phone numbers in international formats:
-// +971 50 123 4567, 00971501234567, 971501234567, +971 (0)50 123 4567, +971 4 123 4567
+// +971 50 123 4567, 00971501234567, 971501234567, +971 (0)50 123 4567, +971 4 123 4567, +971.50.123.4567
 const UAE_INTL_PHONE_REGEX =
-  /(?:\+|00)?971[\s-]?(?:\(0\)[\s-]?|0)?(?:5[024568]|[234679])[\s-]?\d{3}[\s-]?\d{4}\b/g;
+  /(?:\+|00)?971[\s.-]?(?:\(0\)[\s.-]?|0)?(?:5[024568]|[234679])[\s.-]?\d{3}[\s.-]?\d{4}\b/g;
 
-// Matches local UAE mobile numbers: 050 123 4567, 052-123-4567, 0551234567, etc.
-const UAE_LOCAL_PHONE_REGEX = /\b05[024568][\s-]?\d{3}[\s-]?\d{4}\b/g;
+// Matches local UAE mobile AND landline numbers (with space, dash, or dot separators):
+// 050 123 4567, 050.123.4567, 052-123-4567, 0551234567, 04 123 4567, 02-123-4567, etc.
+const UAE_LOCAL_PHONE_REGEX =
+  /\b0(?:5[024568]|[234679])[\s.-]?\d{3}[\s.-]?\d{4}\b/g;
 
 // Matches Indian UPI Virtual Payment Addresses (must run BEFORE EMAIL_REGEX)
 const UPI_ID_REGEX =
@@ -33,8 +35,61 @@ const PAN_REGEX = /\b[A-Z]{5}\d{4}[A-Z]\b/g;
 // Matches UAE Emirates IDs (784-YYYY-NNNNNNN-N with optional dashes/spaces)
 const EMIRATES_ID_REGEX = /\b784[\s-]?\d{4}[\s-]?\d{7}[\s-]?\d\b/g;
 
-// Matches Indian Aadhaar numbers (12 digits starting with 2-9, grouped 4-4-4 or contiguous)
-const AADHAAR_REGEX = /(?<!\+)\b[2-9]\d{3}[\s-]?\d{4}[\s-]?\d{4}\b/g;
+// Candidate 12-digit Indian Aadhaar numbers (starting with 2-9, grouped 4-4-4 or contiguous)
+const AADHAAR_CANDIDATE_REGEX = /(?<![+\d])\b[2-9]\d{3}[\s-]?\d{4}[\s-]?\d{4}\b(?!\d)/g;
+
+const AADHAAR_LABEL_REGEX = /\b(?:aadhaar|aadhar|uidai|uid)\b[\s:#=-]*$/i;
+const NON_AADHAAR_LABEL_REGEX =
+  /\b(?:tracking|track|awb|waybill|courier|shipment|parcel|docket|consignment|order|ord|invoice|inv|ref|reference|pkg|package|utr|rrn|txn|txnid|lr|cn)(?:\s+(?:no|num|number|id|code))?[\s:#=-]*$/i;
+
+// Standard UIDAI Verhoeff checksum tables (eliminates ~90% of random 12-digit false positives)
+const VERHOEFF_D = [
+  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+  [1, 2, 3, 4, 0, 6, 7, 8, 9, 5],
+  [2, 3, 4, 0, 1, 7, 8, 9, 5, 6],
+  [3, 4, 0, 1, 2, 8, 9, 5, 6, 7],
+  [4, 0, 1, 2, 3, 9, 5, 6, 7, 8],
+  [5, 9, 8, 7, 6, 0, 4, 3, 2, 1],
+  [6, 5, 9, 8, 7, 1, 0, 4, 3, 2],
+  [7, 6, 5, 9, 8, 2, 1, 0, 4, 3],
+  [8, 7, 6, 5, 9, 3, 2, 1, 0, 4],
+  [9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
+];
+
+const VERHOEFF_P = [
+  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+  [1, 5, 7, 6, 2, 8, 3, 0, 9, 4],
+  [5, 8, 0, 3, 7, 9, 6, 1, 4, 2],
+  [8, 9, 1, 6, 0, 4, 3, 5, 2, 7],
+  [9, 4, 5, 3, 1, 2, 6, 8, 7, 0],
+  [4, 2, 8, 6, 5, 7, 3, 9, 0, 1],
+  [2, 7, 9, 3, 8, 0, 6, 4, 1, 5],
+  [7, 0, 4, 6, 9, 1, 3, 2, 5, 8],
+];
+
+export function isValidVerhoeff(digits: string): boolean {
+  if (!/^\d{12}$/.test(digits)) return false;
+  let c = 0;
+  for (let i = 0; i < digits.length; i++) {
+    const d = Number(digits[digits.length - 1 - i]);
+    c = VERHOEFF_D[c]![VERHOEFF_P[i % 8]![d]!]!;
+  }
+  return c === 0;
+}
+
+function redactAadhaar(input: string): string {
+  return input.replace(AADHAAR_CANDIDATE_REGEX, (match, offset: number) => {
+    const before = input.slice(Math.max(0, offset - 28), offset);
+    if (AADHAAR_LABEL_REGEX.test(before)) {
+      return "[REDACTED_AADHAAR]";
+    }
+    if (NON_AADHAAR_LABEL_REGEX.test(before)) {
+      return match;
+    }
+    const digits = match.replace(/[\s-]/g, "");
+    return isValidVerhoeff(digits) ? "[REDACTED_AADHAAR]" : match;
+  });
+}
 
 export function redactString(input: string): string {
   let out = input;
@@ -48,7 +103,7 @@ export function redactString(input: string): string {
   out = out.replace(EMIRATES_ID_REGEX, "[REDACTED_EMIRATES_ID]");
   out = out.replace(UAE_INTL_PHONE_REGEX, "[REDACTED_PHONE]");
   out = out.replace(UAE_LOCAL_PHONE_REGEX, "[REDACTED_PHONE]");
-  out = out.replace(AADHAAR_REGEX, "[REDACTED_AADHAAR]");
+  out = redactAadhaar(out);
   out = out.replace(PAN_REGEX, "[REDACTED_PAN]");
   out = out.replace(PHONE_REGEX, "[REDACTED_PHONE]");
 

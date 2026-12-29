@@ -177,6 +177,23 @@ export async function checkAndRecordRateLimitInDb(opts: {
   return data as RateLimitResult;
 }
 
+export async function getRecentWriteCountForBucketInDb(
+  bucket: string,
+  windowMs: number
+): Promise<number> {
+  const supabase = getSupabaseClient();
+  const cutoffIso = new Date(Date.now() - windowMs).toISOString();
+  const { count, error } = await supabase
+    .from("rate_limit_events")
+    .select("id", { count: "exact", head: true })
+    .eq("bucket", bucket)
+    .eq("is_write", true)
+    .gte("created_at", cutoffIso);
+
+  if (error) throw error;
+  return count ?? 0;
+}
+
 export async function quarantineSessionInDb(
   bucket: string,
   reason: string,

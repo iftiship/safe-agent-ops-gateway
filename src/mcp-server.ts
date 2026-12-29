@@ -19,8 +19,8 @@ import {
  * NOTE: Never write non-JSON logs to stdout in stdio MCP servers — use console.error()!
  */
 const server = new McpServer({
-  name: "safe-agent-ops-gateway",
-  version: "0.2.0",
+  name: "fusebox",
+  version: "0.3.0",
 });
 
 function gatewayHooks() {
@@ -29,6 +29,7 @@ function gatewayHooks() {
     onKillSwitchTripped: isTelegramConfigured()
       ? sendKillSwitchAlert
       : undefined,
+    rateLimitBucket: process.env.MCP_SESSION_ID?.trim() || undefined,
   };
 }
 

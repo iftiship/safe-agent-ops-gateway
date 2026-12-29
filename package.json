@@ -10,6 +10,7 @@
     "mcp": "tsx src/mcp-server.ts",
     "agent": "tsx src/agent.ts",
     "test": "tsx src/test-suite.ts",
+    "test:unit": "tsx src/test-suite.ts --unit",
     "test:race": "tsx src/test-race.ts",
     "typecheck": "tsc --noEmit"
   },
