@@ -19,6 +19,8 @@ import {
   RefreshCw,
   Search,
   Send,
+  ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   Wallet,
   X,
@@ -27,6 +29,7 @@ import {
   GATEWAY_URL,
   supabase,
   type ApprovalRequestRow,
+  type AuditChainVerification,
   type AuditLogRow,
   type AuditVerdict,
   type GatewayStateRow,
@@ -127,6 +130,8 @@ export default function App() {
   const [logs, setLogs] = useState<AuditLogRow[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequestRow[]>([]);
   const [quarantined, setQuarantined] = useState<QuarantinedSessionRow[]>([]);
+  const [chainStatus, setChainStatus] = useState<AuditChainVerification | null>(null);
+  const [verifyingChain, setVerifyingChain] = useState(false);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<FilterMode>("ALL");
   const [chartMode, setChartMode] = useState<"calls" | "blocked">("blocked");
@@ -165,8 +170,40 @@ export default function App() {
     };
   }, []);
 
+  const verifyChain = useCallback(
+    async (notify = false) => {
+      setVerifyingChain(true);
+      try {
+        const { data, error } = await supabase.rpc("verify_audit_chain");
+        if (error || !data) {
+          if (notify) showToast("err", "Could not verify audit hash chain");
+          return;
+        }
+        const status = data as AuditChainVerification;
+        setChainStatus(status);
+        if (notify) {
+          const shortHead = status.head_hash ? status.head_hash.slice(0, 10) : "GENESIS";
+          if (status.ok) {
+            showToast(
+              "ok",
+              `Chain verified: ${status.verified_rows} rows sealed (head ${shortHead}…)`
+            );
+          } else {
+            showToast(
+              "err",
+              `Audit chain broken! ${status.reason ?? "Tampering detected"}`
+            );
+          }
+        }
+      } finally {
+        setVerifyingChain(false);
+      }
+    },
+    []
+  );
+
   const fetchAll = useCallback(async () => {
-    const [stateRes, logsRes, apprRes, qRes] = await Promise.all([
+    const [stateRes, logsRes, apprRes, qRes, chainRes] = await Promise.all([
       supabase.from("gateway_state").select("*").eq("id", 1).maybeSingle(),
       supabase
         .from("audit_logs")
@@ -183,6 +220,7 @@ export default function App() {
         .select("*")
         .order("quarantined_at", { ascending: false })
         .limit(20),
+      supabase.rpc("verify_audit_chain"),
     ]);
 
     if (stateRes.data) setGatewayState(stateRes.data as GatewayStateRow);
@@ -195,6 +233,9 @@ export default function App() {
           (row) => !row.expires_at || Date.parse(row.expires_at) > now
         )
       );
+    }
+    if (chainRes.data) {
+      setChainStatus(chainRes.data as AuditChainVerification);
     }
   }, []);
 
@@ -221,6 +262,7 @@ export default function App() {
           setLogs((prev) =>
             prev.some((l) => l.id === next.id) ? prev : [next, ...prev].slice(0, 80)
           );
+          void verifyChain(false);
         }
       )
       .on(
@@ -242,7 +284,7 @@ export default function App() {
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [fetchAll]);
+  }, [fetchAll, verifyChain]);
 
   const todayIst = useMemo(
     () =>
@@ -478,10 +520,10 @@ export default function App() {
       {/* LEFT SIDEBAR */}
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-mark">
-            <svg width="20" height="20" viewBox="0 0 32 32" fill="none">
-              <rect x="8.5" y="5.5" width="15" height="21" rx="3.2" stroke="#FFFFFF" strokeWidth="2.3" />
-              <path d="M17.3 10.2L12.5 16.6H16.2L14.7 21.8L19.5 15.4H15.8L17.3 10.2Z" fill="#FFFFFF" />
+          <div className="brand-mark" aria-hidden="true">
+            <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
+              <path d="M7.5 3H25.5L29 6.5V24.5L24.5 29H6.5L3 25.5V7.5L7.5 3Z" fill="#FF4D12" />
+              <path d="M10 9H22.8L20.6 13.4H14.6V16.2H19.8L17.8 20.2H14.6V24H10V9Z" fill="#0A0A0B" />
             </svg>
           </div>
           <span className="brand-name">Fusebox</span>
@@ -1019,7 +1061,35 @@ export default function App() {
           {(tab === "dashboard" || tab === "audit") && (
             <section className="panel">
               <div className="table-toolbar">
-                <h2 className="panel-title">Recent Activities</h2>
+                <div className="table-title-group">
+                  <h2 className="panel-title">Recent Activities</h2>
+                  {chainStatus && (
+                    <button
+                      type="button"
+                      className={`chain-badge ${chainStatus.ok ? "chain-ok" : "chain-bad"}`}
+                      disabled={verifyingChain}
+                      onClick={() => void verifyChain(true)}
+                      title={
+                        chainStatus.ok
+                          ? `SHA-256 hash chain verified (${chainStatus.verified_rows} rows) · head ${chainStatus.head_hash.slice(0, 12)}… · Click to re-verify`
+                          : `Chain broken: ${chainStatus.reason ?? "Tampering detected"} · Click to re-verify`
+                      }
+                    >
+                      {chainStatus.ok ? (
+                        <ShieldCheck size={13} strokeWidth={2.2} />
+                      ) : (
+                        <ShieldAlert size={13} strokeWidth={2.2} />
+                      )}
+                      <span>
+                        {verifyingChain
+                          ? "Verifying…"
+                          : chainStatus.ok
+                            ? `Chain Verified · ${chainStatus.verified_rows}`
+                            : "Chain Broken"}
+                      </span>
+                    </button>
+                  )}
+                </div>
                 <div className="table-controls">
                   <input
                     className="mini-search"

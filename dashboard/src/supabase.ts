@@ -45,6 +45,19 @@ export interface AuditLogRow {
   payload: Record<string, unknown>;
   trip_kill_switch: boolean;
   created_at: string;
+  chain_seq?: number;
+  prev_hash?: string;
+  entry_hash?: string;
+}
+
+export interface AuditChainVerification {
+  ok: boolean;
+  total_rows: number;
+  verified_rows: number;
+  head_hash: string;
+  broken_at_id: string | null;
+  broken_at_seq: number | null;
+  reason: string | null;
 }
 
 export interface ApprovalRequestRow {
