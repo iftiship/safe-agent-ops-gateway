@@ -7,10 +7,9 @@ AI support bots are helpful until one gets tricked into refunding ₹25,000, del
 
 ---
 
-## Demo & Explainer *(coming soon)*
+## Explainer Video
 
-> 🎬 **Quick Demo GIF** — *(drop link/GIF here once recorded)*  
-> 🎥 **2-Min Explainer Video** — *(drop YouTube/Loom/MP4 link here once uploaded)*
+🎥 **[Watch the 1-minute animated explainer on Loom](https://www.loom.com/share/231fa4616e89416aace4985d1e5364f5)** — covers how Fusebox works, Telegram 1-tap approvals, session quarantine, the tamper-evident audit chain, and how the same pattern fits beyond e-commerce.
 
 ---
 
