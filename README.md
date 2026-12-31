@@ -85,6 +85,23 @@ flowchart LR
 
 ---
 
+## Works Beyond the Sneaker Store
+
+I built the demo around a sneaker store because it’s easy to picture, but Fusebox isn’t tied to e-commerce at all. Anywhere an AI agent can touch real money, private customer info, or a live server, the same setup works.
+
+You keep the exact same flow in the middle (check the request, slow down spam, run the rules, hide private info, wait for a human tap on risky stuff, and log everything safely). You just swap out the store tools, set your own limits, and switch Telegram out for Slack, Teams, or whatever your team already uses.
+
+A few places this fits right in:
+- **Online stores:** Bots handle "where's my order?" all day, while refunds stay capped and wait for a quick yes/no.
+- **Fintech / payments:** Let an AI look up transactions, but pause transfers or reversals for a human check first.
+- **DevOps:** Let agents read logs and help debug without ever giving them permission to wipe a database or nuke a live server.
+- **Support & healthcare:** Mask emails, phone numbers, and IDs (like Aadhaar, PAN, or Emirates ID) before the AI ever sees or repeats them.
+- **Internal ops / HR:** Let assistants prep expenses or vendor requests, with final sign-off and an honest history trail always staying with people.
+
+At the end of the day, the idea stays simple: the AI can ask for whatever it wants, and Fusebox decides what actually goes through.
+
+---
+
 ## Quick Stats
 
 - **64** live end-to-end security & concurrency tests (`npm test`)
