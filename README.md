@@ -26,11 +26,11 @@ flowchart LR
     end
 
     OK["✅ Allowed<br/>Read DB<br/>Mask private info"]
-    TG["⏸️ Telegram Approval<br/>1-Tap · 2-Min Timer"]
+    TG["⏸️ Telegram Approval<br/>1-Tap · DB Math · 2-Min Timer"]
     BR["🛑 Blocked<br/>Rejected · attacks pause<br/>session 15m or Main Switch"]
 
-    DB[("🗄️ Supabase Postgres<br/>Atomic ₹5,000 daily cap<br/>& Audit Log")]
-    UI["📊 Ops Dashboard<br/>Approvals & Audit Feed"]
+    DB[("🗄️ Supabase Postgres<br/>Atomic ₹5,000 cap &<br/>Hash-Chained Log")]
+    UI["📊 Ops Dashboard<br/>Approvals, Feed & Chain Verified"]
 
     AI -->|"Request + Session ID"| S1
     S3 -->|"Safe lookup"| OK
@@ -71,7 +71,7 @@ flowchart LR
 2. **Safe requests go through** — emails, phone numbers, UPI IDs, Aadhaar, PAN, Emirates IDs, and secret keys are masked first.
 3. **Refunds pause for you** — you get **Approve / Reject** buttons on Telegram with real order & daily-cap math (`₹3,500 → ₹2,500 left`). Buttons expire in 2 minutes and can never be tapped twice.
 4. **Attacks get contained** — oversized refunds, forbidden deletes, and refund loops get blocked. With a stable `sessionId` per customer, **only that user is paused** (15-min auto-expiry), while everyone else keeps shopping.
-5. **Tamper-proof history** — every audit log row is **SHA-256 hash-chained** inside Postgres, and the dashboard shows a live **`Chain Verified`** check that catches any edited or deleted row.
+5. **Tamper-evident history** — every audit log row is **SHA-256 hash-chained** inside Postgres, and the dashboard shows a live **`Chain Verified`** check that catches edited fields, broken links, or deleted rows in the sequence.
 
 ---
 
@@ -216,4 +216,9 @@ safe-agent-ops-gateway/
 ## Honest Notes & Roadmap
 
 - **Demo database access:** `audit_logs`, `approval_requests`, `gateway_state`, and `quarantined_sessions` are read-only public so the demo dashboard works without login. Add **Supabase Auth** before using real customer data (`orders` and `rate_limit_events` have zero public access).
+- **Demo trade-offs (good to know):**
+  - **No requester ownership check yet:** Fusebox checks order validity/status, not whether the chat user owns that order.
+  - **Tamper-evident (not tamper-proof):** Hash chaining catches edits and mid-chain deletions, but tail truncation or DB-admin recomputation still requires anchoring the head hash outside Postgres.
+  - **Daily cap trips Main Switch:** Going over ₹5,000 freezes the whole demo store intentionally; real stores would typically reject only that refund.
+  - **Optional HMAC & local MCP:** Set `SESSION_ID_SECRET` in production to prevent spoofed session IDs, and isolate `.env` away from any local coding agent running alongside MCP.
 - **Next steps:** Live public deploy (Railway/Render + Vercel), Redis/Upstash rate limiting for multi-region scale, and Microsoft Presidio / `libphonenumber-js` for global PII coverage.
