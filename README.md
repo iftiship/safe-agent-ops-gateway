@@ -98,7 +98,7 @@ A few places this fits right in:
 - **Support & healthcare:** Mask emails, phone numbers, and IDs (like Aadhaar, PAN, or Emirates ID) before the AI ever sees or repeats them.
 - **Internal ops / HR:** Let assistants prep expenses or vendor requests, with final sign-off and an honest history trail always staying with people.
 
-At the end of the day, the idea stays simple: the AI can ask for whatever it wants, and Fusebox decides what actually goes through.
+*One pattern. Any domain. The AI can ask for anything — Fusebox decides what actually happens.*
 
 ---
 
