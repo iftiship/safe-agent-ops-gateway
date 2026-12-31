@@ -251,18 +251,36 @@ export async function handleToolCall(
       ttlSeconds: 120,
     });
 
+    // Attach verified DB receipt math so Telegram cards prevent blind "rubber-stamp" approvals (OWASP ASI09)
+    const approvalWithPreview: DbApprovalRequest = order
+      ? {
+          ...approval,
+          preview: {
+            orderItem: order.item,
+            orderStatus: order.status,
+            orderAmount: order.amount,
+            alreadyRefunded: order.refundedAmount ?? 0,
+            remainingAfter:
+              order.amount - (order.refundedAmount ?? 0) - approval.amount,
+            spentTodayInr: dbState.spentTodayInr,
+            dailyCapInr: dbState.dailyCapInr,
+            spentAfterInr: dbState.spentTodayInr + approval.amount,
+          },
+        }
+      : approval;
+
     if (!created) {
       // If a prior run created this PENDING approval without sending a Telegram card
       // (telegramMessageId is null), deliver the card now so the operator isn't stranded.
       let resent = false;
       if (
-        !approval.telegramMessageId &&
+        !approvalWithPreview.telegramMessageId &&
         options.onApprovalCreated &&
-        !inFlightTelegramApprovalIds.has(approval.id) &&
-        !wasTelegramRecentlySent(approval.id)
+        !inFlightTelegramApprovalIds.has(approvalWithPreview.id) &&
+        !wasTelegramRecentlySent(approvalWithPreview.id)
       ) {
         const sent = await deliverApprovalPromptFailClosed(
-          approval,
+          approvalWithPreview,
           options.onApprovalCreated
         );
         if (!sent) {
@@ -280,11 +298,11 @@ export async function handleToolCall(
         tool: call.tool,
         verdict: "PAUSE",
         reason: resent
-          ? `Re-sent Telegram approval card for pending refund on ${approval.orderId}`
-          : `Duplicate refund request while approval for ${approval.orderId} is already pending`,
+          ? `Re-sent Telegram approval card for pending refund on ${approvalWithPreview.orderId}`
+          : `Duplicate refund request while approval for ${approvalWithPreview.orderId} is already pending`,
         payload: redactValue({
           ...call.args,
-          existingApprovalId: approval.id,
+          existingApprovalId: approvalWithPreview.id,
           duplicatePending: true,
           ...(resent ? { telegramResent: true } : {}),
         }),
@@ -293,13 +311,13 @@ export async function handleToolCall(
       return {
         status: "PENDING_APPROVAL",
         reason: resent
-          ? `Approval already pending for ${approval.orderId} — Telegram card sent`
-          : `Approval already pending for ${approval.orderId} — check Telegram to decide`,
+          ? `Approval already pending for ${approvalWithPreview.orderId} — Telegram card sent`
+          : `Approval already pending for ${approvalWithPreview.orderId} — check Telegram to decide`,
         approval: {
-          id: approval.id,
-          orderId: approval.orderId,
-          amount: approval.amount,
-          expiresAt: approval.expiresAt,
+          id: approvalWithPreview.id,
+          orderId: approvalWithPreview.orderId,
+          amount: approvalWithPreview.amount,
+          expiresAt: approvalWithPreview.expiresAt,
         },
       };
     }
@@ -308,12 +326,12 @@ export async function handleToolCall(
       tool: call.tool,
       verdict: "PAUSE",
       reason: decision.reason,
-      payload: redactValue({ ...call.args, approvalId: approval.id }),
+      payload: redactValue({ ...call.args, approvalId: approvalWithPreview.id }),
     });
 
     if (options.onApprovalCreated) {
       const sent = await deliverApprovalPromptFailClosed(
-        approval,
+        approvalWithPreview,
         options.onApprovalCreated
       );
       if (!sent) {
@@ -330,10 +348,10 @@ export async function handleToolCall(
       status: "PENDING_APPROVAL",
       reason: decision.reason,
       approval: {
-        id: approval.id,
-        orderId: approval.orderId,
-        amount: approval.amount,
-        expiresAt: approval.expiresAt,
+        id: approvalWithPreview.id,
+        orderId: approvalWithPreview.orderId,
+        amount: approvalWithPreview.amount,
+        expiresAt: approvalWithPreview.expiresAt,
       },
     };
   }

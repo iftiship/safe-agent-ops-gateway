@@ -32,6 +32,17 @@ function getTodayIstDate(): string {
   }).format(new Date());
 }
 
+export interface ApprovalPreviewContext {
+  orderItem: string;
+  orderStatus: OrderStatus;
+  orderAmount: number;
+  alreadyRefunded: number;
+  remainingAfter: number;
+  spentTodayInr: number;
+  dailyCapInr: number;
+  spentAfterInr: number;
+}
+
 export interface DbApprovalRequest {
   id: string;
   orderId: string;
@@ -41,6 +52,17 @@ export interface DbApprovalRequest {
   status: "PENDING" | "APPROVED" | "REJECTED" | "EXPIRED";
   telegramMessageId: number | null;
   expiresAt: string;
+  preview?: ApprovalPreviewContext;
+}
+
+export interface AuditChainStatus {
+  ok: boolean;
+  total_rows: number;
+  verified_rows: number;
+  head_hash: string;
+  broken_at_id: string | null;
+  broken_at_seq: number | null;
+  reason: string | null;
 }
 
 export interface AtomicRefundResult {
@@ -509,4 +531,15 @@ export async function logAuditEventInDb(event: {
   });
 
   if (error) throw error;
+}
+
+/**
+ * Verifies the SHA-256 hash chain across every row in public.audit_logs.
+ * Detects edited fields, broken prev_hash links, AND deleted rows (sequence gaps).
+ */
+export async function verifyAuditChainInDb(): Promise<AuditChainStatus> {
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase.rpc("verify_audit_chain");
+  if (error) throw error;
+  return data as AuditChainStatus;
 }

@@ -53,6 +53,44 @@ async function telegramApi<T = unknown>(
   };
 }
 
+function formatInr(amount: number): string {
+  return `₹${amount.toLocaleString("en-IN")}`;
+}
+
+/**
+ * Builds the HTML Telegram approval card.
+ * When `req.preview` is attached, displays verified database math (order balance
+ * & daily cap impact) so operators never approve blindly off AI text alone (OWASP ASI09).
+ */
+export function formatApprovalCardText(req: DbApprovalRequest): string {
+  const lines = ["⚡ <b>Fusebox — Approval Needed</b>", ""];
+
+  if (req.preview) {
+    const p = req.preview;
+    const capLeftAfter = Math.max(0, p.dailyCapInr - p.spentAfterInr);
+    lines.push(
+      `<b>Order:</b> <code>${escapeHtml(req.orderId)}</code> — ${escapeHtml(p.orderItem)} (<code>${escapeHtml(p.orderStatus)}</code>)`,
+      `<b>Refund:</b> ${formatInr(req.amount)}`,
+      `<b>Order Balance:</b> ${formatInr(p.orderAmount)} → <b>${formatInr(Math.max(0, p.remainingAfter))} left</b> <i>(refunded: ${formatInr(p.alreadyRefunded)})</i>`,
+      `<b>Daily Cap After:</b> ${formatInr(p.spentAfterInr)} / ${formatInr(p.dailyCapInr)} <i>(${formatInr(capLeftAfter)} left today)</i>`
+    );
+  } else {
+    lines.push(
+      `<b>Order:</b> <code>${escapeHtml(req.orderId)}</code>`,
+      `<b>Refund:</b> ${formatInr(req.amount)}`
+    );
+  }
+
+  lines.push(
+    `<b>Policy Ref:</b> <code>${escapeHtml(req.policyRef)}</code>`,
+    `<b>AI Reason:</b> ${escapeHtml(req.reason)}`,
+    "",
+    "⏳ <i>Expires in 2 minutes. Only your account can decide.</i>"
+  );
+
+  return lines.join("\n");
+}
+
 /**
  * Sends a 1-tap Approve / Reject card to your private Telegram chat.
  */
@@ -61,16 +99,7 @@ export async function sendApprovalPrompt(
 ): Promise<void> {
   const { allowedUserId } = getTelegramConfig();
 
-  const text = [
-    "⚡ <b>Fusebox — Approval Needed</b>",
-    "",
-    `<b>Order:</b> <code>${escapeHtml(req.orderId)}</code>`,
-    `<b>Amount:</b> ₹${req.amount}`,
-    `<b>Policy Ref:</b> <code>${escapeHtml(req.policyRef)}</code>`,
-    `<b>Reason:</b> ${escapeHtml(req.reason)}`,
-    "",
-    "⏳ <i>Expires in 2 minutes. Only your account can decide.</i>",
-  ].join("\n");
+  const text = formatApprovalCardText(req);
 
   const res = await telegramApi<{ message_id: number }>("sendMessage", {
     chat_id: allowedUserId,

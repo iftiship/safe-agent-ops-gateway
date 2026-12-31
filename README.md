@@ -69,8 +69,9 @@ flowchart LR
 
 1. **The AI asks Fusebox** instead of touching your database directly.
 2. **Safe requests go through** — emails, phone numbers, UPI IDs, Aadhaar, PAN, Emirates IDs, and secret keys are masked first.
-3. **Refunds pause for you** — you get **Approve / Reject** buttons on Telegram. Buttons expire in 2 minutes and can never be tapped twice.
+3. **Refunds pause for you** — you get **Approve / Reject** buttons on Telegram with real order & daily-cap math (`₹3,500 → ₹2,500 left`). Buttons expire in 2 minutes and can never be tapped twice.
 4. **Attacks get contained** — oversized refunds, forbidden deletes, and refund loops get blocked. With a stable `sessionId` per customer, **only that user is paused** (15-min auto-expiry), while everyone else keeps shopping.
+5. **Tamper-proof history** — every audit log row is **SHA-256 hash-chained** inside Postgres, and the dashboard shows a live **`Chain Verified`** check that catches any edited or deleted row.
 
 ---
 
@@ -86,8 +87,8 @@ flowchart LR
 
 ## Quick Stats
 
-- **60** live end-to-end security & concurrency tests (`npm test`)
-- **32** offline unit & DLP tests running on every push via GitHub Actions (`npm run test:unit`)
+- **64** live end-to-end security & concurrency tests (`npm test`)
+- **34** offline unit, DLP & approval-card tests running on every push via GitHub Actions (`npm run test:unit`)
 - **Stack:** TypeScript · Express · Official MCP SDK · Supabase Postgres · Groq · Telegram Bot API · React (Vite)
 
 ---
@@ -116,6 +117,7 @@ cp dashboard/.env.example dashboard/.env
 3. `supabase/migrations/003_atomic_rate_limit_and_partial_refunds.sql`
 4. `supabase/migrations/004_dedupe_sliding_window_and_pending_status.sql`
 5. `supabase/migrations/005_session_quarantine.sql`
+6. `supabase/migrations/006_audit_hash_chain.sql`
 
 ### 3. Start backend & dashboard
 ```bash
@@ -154,8 +156,8 @@ npm run agent -- --session=cust-42 "Where is my order ORD-105?"
 
 ```bash
 npm run typecheck   # Strict TypeScript check
-npm run test:unit   # 32 offline unit & DLP tests (runs in GitHub Actions)
-npm test            # 60 full tests (Zod, Policy, DLP, HTTP auth, live Supabase races)
+npm run test:unit   # 34 offline unit, DLP & approval-card tests (runs in GitHub Actions)
+npm test            # 64 full tests (Zod, Policy, DLP, HTTP auth, hash chain, live Supabase races)
 npm run test:race   # Standalone double-tap & cap-race proof
 ```
 
@@ -184,9 +186,9 @@ safe-agent-ops-gateway/
 │   ├── server.ts         # Express API, auth & demo simulator
 │   ├── mcp-server.ts     # Official MCP stdio server
 │   ├── agent.ts          # Demo Groq support agent
-│   ├── test-suite.ts     # 60 live + 32 unit tests
+│   ├── test-suite.ts     # 64 live + 34 unit tests
 │   └── test-race.ts      # Concurrency proof
-├── supabase/migrations/  # 001–005 SQL migrations
+├── supabase/migrations/  # 001–006 SQL migrations
 └── dashboard/            # React + Vite Realtime dashboard
 ```
 

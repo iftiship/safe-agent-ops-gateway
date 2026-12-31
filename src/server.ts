@@ -12,6 +12,7 @@ import {
   resetKillSwitchInDb,
   tripKillSwitchInDb,
   unblockSessionInDb,
+  verifyAuditChainInDb,
 } from "./db.js";
 import { handleToolCall } from "./gateway.js";
 import { MAX_CALLS_PER_WINDOW, RATE_WINDOW_MS } from "./policy.js";
@@ -168,6 +169,19 @@ app.get(
     try {
       const state = await getGatewayStateFromDb();
       res.json(state);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// 2B. Verify tamper-evident SHA-256 hash chain over audit_logs
+app.get(
+  "/api/audit/verify",
+  async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      const result = await verifyAuditChainInDb();
+      res.json(result);
     } catch (err) {
       next(err);
     }
