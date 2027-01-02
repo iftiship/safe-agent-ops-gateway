@@ -8,6 +8,10 @@
 
 AI support bots are helpful until one gets tricked into refunding ₹25,000, deleting a customer, or leaking private data. **Fusebox** sits between your AI agent and your real database so routine tasks run automatically, money-moving actions wait for **your tap on Telegram**, and bad behavior gets stopped cleanly.
 
+<p align="center">
+  <img src="docs/fusebox-audit-printer.gif" alt="Fusebox demo — prompt injection blocked, PII redacted, Telegram 1-tap refund approved, and SHA-256 audit log verified" width="100%" />
+</p>
+
 ---
 
 ## Explainer Video
