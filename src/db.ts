@@ -92,7 +92,7 @@ let cachedClient: SupabaseClient | null = null;
 
 /**
  * Returns a server-only Supabase client using SUPABASE_SERVICE_ROLE_KEY.
- * Created lazily so pure offline scripts (like Step 1 tests) still work without .env.
+ * Created lazily so pure offline scripts (like unit tests) still work without .env.
  */
 export function getSupabaseClient(): SupabaseClient {
   if (cachedClient) return cachedClient;

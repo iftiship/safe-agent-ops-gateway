@@ -1,4 +1,4 @@
-// Outbound DLP / Scrubber (Step 3.1)
+// Outbound DLP / Scrubber
 // Masks emails, phone numbers, and API keys BEFORE any tool output goes back to the AI.
 
 const EMAIL_REGEX = /\b([a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]*@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b/g;

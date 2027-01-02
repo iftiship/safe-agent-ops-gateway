@@ -56,7 +56,7 @@ function runThroughGateway(label: string, rawPayload: unknown): void {
   }
 }
 
-console.log("=== Safe Agent Ops Gateway — Step 1 Simulation ===");
+console.log("=== Fusebox — Offline Policy Simulation ===");
 
 // 1. Safe order check
 runThroughGateway("1. Normal order lookup", {

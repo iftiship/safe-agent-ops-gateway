@@ -1,5 +1,8 @@
 # Fusebox
 
+[![CI](https://github.com/iftiship/safe-agent-ops-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/iftiship/safe-agent-ops-gateway/actions/workflows/ci.yml)
+![License: MIT](https://img.shields.io/badge/License-MIT-orange.svg)
+
 **A safety switch for AI agents.**  
 *One bad user flips one breaker — the rest of your store keeps running.*
 
@@ -221,3 +224,5 @@ safe-agent-ops-gateway/
   - **Daily cap trips Main Switch:** Going over ₹5,000 freezes the whole demo store intentionally; real stores would typically reject only that refund.
   - **Optional HMAC & local MCP:** Set `SESSION_ID_SECRET` in production to prevent spoofed session IDs, and isolate `.env` away from any local coding agent running alongside MCP.
 - **Next steps:** Live public deploy (Railway/Render + Vercel), Redis/Upstash rate limiting for multi-region scale, and Microsoft Presidio / `libphonenumber-js` for global PII coverage.
+
+See [SECURITY.md](SECURITY.md) for vulnerability reporting and production hardening guidance.

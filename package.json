@@ -1,6 +1,6 @@
 {
   "name": "safe-agent-ops-gateway",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Zero-trust security gateway (AI Agent Firewall) with deterministic policy engine, atomic spend caps, and Telegram HITL approvals.",
   "type": "module",
   "scripts": {

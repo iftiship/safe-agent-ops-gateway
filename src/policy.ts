@@ -12,8 +12,8 @@ export type PolicyDecision =
   | { verdict: "PAUSE"; reason: string; orderId: string; amount: number }
   | { verdict: "BLOCK"; reason: string; tripKillSwitch: boolean };
 
-// NOTE: In Step 1 this state lives in memory for learning & testing.
-// In Step 2 we move the daily cap into an atomic Supabase Postgres transaction
+// In-memory state used by the offline simulation and unit tests.
+// Live requests persist the daily cap atomically in Supabase Postgres
 // so concurrent requests can never race past ₹5,000.
 export interface GatewayState {
   killSwitchActive: boolean;
@@ -188,7 +188,7 @@ export function evaluateToolCallWithOrder(
     };
   }
 
-  // Passed every check — still pause for human approval (Telegram in Step 4)
+  // Passed every check — still pause for human approval via Telegram
   return {
     verdict: "PAUSE",
     reason: `Valid refund citing ${policyRef} — waiting for human approval`,
@@ -198,7 +198,7 @@ export function evaluateToolCallWithOrder(
 }
 
 /**
- * Convenience wrapper used by Step 1's offline simulation (reads from in-memory store.ts).
+ * Convenience wrapper used by the offline simulation (reads from in-memory store.ts).
  */
 export function evaluateToolCall(
   call: ToolCall,

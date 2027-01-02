@@ -36,7 +36,7 @@ async function main(): Promise<void> {
   await logAuditEventInDb({
     tool: "system",
     verdict: "ALLOW",
-    reason: "Step 2.3 live Supabase connection check passed",
+    reason: "Live Supabase connection check passed",
     payload: { orderId: order.orderId },
   });
   console.log("4. Audit log write OK -> saved to public.audit_logs!");
