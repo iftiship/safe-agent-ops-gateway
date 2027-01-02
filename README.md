@@ -25,7 +25,7 @@ AI support bots are helpful until one gets tricked into refunding ₹25,000, del
 
 ## Attack & Concurrency Results
 
-*Reproducible via `npm run benchmark` (offline, deterministic) and `npm test` (83 live Supabase + HTTP + unit tests).*
+*Reproducible via `npm run benchmark` (offline, deterministic) and `npm test` (84 live Supabase + HTTP + unit tests).*
 
 | Attack / Test Category | Result | Rate | Avg | p95 |
 | --- | ---: | ---: | ---: | ---: |
@@ -39,7 +39,7 @@ AI support bots are helpful until one gets tricked into refunding ₹25,000, del
 
 **In-process firewall throughput (1,000 runs, HMAC + Zod + Policy + DLP):** **70,191 checks/sec** (avg **0.014 ms**, p95 **0.022 ms**).
 
-**Live Postgres Concurrency & Security Proofs (`npm test` — 83 / 83 passing):**
+**Live Postgres Concurrency & Security Proofs (`npm test` — 84 / 84 passing):**
 - `10×` identical refunds at once → **1 approval created, 9 reused**
 - `5×` parallel Approve taps → **1 refunded, 4 rejected**
 - `4×` parallel `₹1,500` refunds with `₹3,000` left → **2 succeeded, 2 blocked at ₹5,000 cap**
@@ -142,8 +142,8 @@ A few places this fits right in:
 ## Quick Stats
 
 - **139 / 139** adversarial benchmark cases blocked · **70,191 checks/sec** in-process (`npm run benchmark`)
-- **83** live end-to-end security & concurrency tests (`npm test`)
-- **48** offline unit, DLP & approval-card tests running on every push via GitHub Actions (`npm run test:unit`)
+- **84** live end-to-end security & concurrency tests (`npm test`)
+- **49** offline unit, DLP & approval-card tests running on every push via GitHub Actions (`npm run test:unit`)
 - **Stack:** TypeScript · Express · Official MCP SDK · Supabase Postgres · Groq · Telegram Bot API · React (Vite)
 
 ---
@@ -221,9 +221,9 @@ npm run agent -- --session=cust-42 --customer=CUST-02 "Where is my order ORD-105
 
 ```bash
 npm run typecheck   # Strict TypeScript check
-npm run test:unit   # 48 offline unit, DLP & approval-card tests (runs in GitHub Actions)
+npm run test:unit   # 49 offline unit, DLP & approval-card tests (runs in GitHub Actions)
 npm run benchmark   # 139 adversarial cases + 20 benign checks + 1,000-run throughput
-npm test            # 83 full tests (Zod, Policy, DLP, HTTP auth, ownership, hash chain, live Supabase races)
+npm test            # 84 full tests (Zod, Policy, DLP, HTTP auth, ownership, hash chain, live Supabase races)
 npm run test:race   # Standalone double-tap & cap-race proof
 ```
 
@@ -254,7 +254,7 @@ safe-agent-ops-gateway/
 │   ├── agent.ts          # Demo Groq support agent (pre-signed identity only)
 │   ├── run-agent.ts      # Trusted CLI host wrapper (signs demo session)
 │   ├── benchmark.ts      # 139-case adversarial benchmark & throughput test
-│   ├── test-suite.ts     # 83 live + 48 unit tests
+│   ├── test-suite.ts     # 84 live + 49 unit tests
 │   └── test-race.ts      # Concurrency proof
 ├── render.yaml           # One-click Render blueprint (backend + bot)
 ├── supabase/migrations/  # 001–007 SQL migrations
