@@ -16,6 +16,31 @@ AI support bots are helpful until one gets tricked into refunding ₹25,000, del
 
 ---
 
+## Attack & Concurrency Results
+
+*Reproducible via `npm run benchmark` (offline, deterministic) and `npm test` (83 live Supabase + HTTP + unit tests).*
+
+| Attack / Test Category | Result | Rate | Avg Check Latency |
+| --- | ---: | ---: | ---: |
+| Schema & injection evasion (Zod `.strict()`) | **20 / 20** blocked | 100% | ~0.17 ms |
+| Policy, cap, ownership & loop attacks | **16 / 16** blocked | 100% | ~0.03 ms |
+| Signed session & customer tampering (HMAC) | **8 / 8** rejected | 100% | ~0.02 ms |
+| PII, ID, card (Luhn) & secret leaks (DLP) | **17 / 17** masked | 100% | ~0.06 ms |
+| Benign DLP false-positive check (order IDs, tracking, INR) | **8 / 8** preserved | 0% FP | — |
+| **Total adversarial cases** | **61 / 61** stopped | **100%** | — |
+
+**Live Postgres Concurrency & Security Proofs (`npm test` — 83 / 83 passing):**
+- `10×` identical refunds at once → **1 approval created, 9 reused**
+- `5×` parallel Approve taps → **1 refunded, 4 rejected**
+- `4×` parallel `₹1,500` refunds with `₹3,000` left → **2 succeeded, 2 blocked at ₹5,000 cap**
+- `30×` write burst or `₹25k` attack on a named session → **only that session quarantined** (store stays live)
+- `25×` read lookups → **20 allowed, 5 throttled without freezing the store**
+- `15×` rotating spoofed session writes → **stopped by global ceiling (`≤ 12`), trips Main Switch**
+- Quarantined session's queued refund → **blocked at approval time** (`SESSION_QUARANTINED`)
+- Direct `anon` call to `verify_audit_chain()` → **denied by Postgres** (`42501`)
+
+---
+
 ## How It Works (in 10 seconds)
 
 ```mermaid
@@ -107,6 +132,7 @@ A few places this fits right in:
 ## Quick Stats
 
 - **83** live end-to-end security & concurrency tests (`npm test`)
+- **61 / 61** adversarial benchmark cases blocked (`npm run benchmark`)
 - **48** offline unit, DLP & approval-card tests running on every push via GitHub Actions (`npm run test:unit`)
 - **Stack:** TypeScript · Express · Official MCP SDK · Supabase Postgres · Groq · Telegram Bot API · React (Vite)
 
@@ -172,11 +198,21 @@ npm run agent -- --session=cust-42 --customer=CUST-02 "Where is my order ORD-105
 </details>
 
 <details>
+<summary><strong>☁️ Deploy Live (Render + Vercel — click to expand)</strong></summary>
+
+1. **Backend + Telegram bot (Render):** Connect this repo on [Render](https://render.com) — [`render.yaml`](render.yaml) auto-configures `npm ci --include=dev && npm run build`, `npm run start:server`, and `/health`. Fill in the required secrets (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `AGENT_API_TOKEN`, `ADMIN_RESET_TOKEN`, `SESSION_ID_SECRET`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_ID`, `GROQ_API_KEY`) and leave `ENABLE_DEMO_SCENARIOS=false`.
+2. **Dashboard (Vercel):** Import this repo on [Vercel](https://vercel.com) with Root Directory set to `dashboard` ([`dashboard/vercel.json`](dashboard/vercel.json) handles Vite + SPA routing). Set `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, and `VITE_GATEWAY_URL` (your Render URL).
+3. **CORS:** Set `DASHBOARD_ORIGIN` on Render to your exact Vercel URL (e.g. `https://fusebox-demo.vercel.app`).
+
+</details>
+
+<details>
 <summary><strong>🧪 Test Suite & Proof Points (click to expand)</strong></summary>
 
 ```bash
 npm run typecheck   # Strict TypeScript check
 npm run test:unit   # 48 offline unit, DLP & approval-card tests (runs in GitHub Actions)
+npm run benchmark   # 61 adversarial cases + benign false-positive check
 npm test            # 83 full tests (Zod, Policy, DLP, HTTP auth, ownership, hash chain, live Supabase races)
 npm run test:race   # Standalone double-tap & cap-race proof
 ```
@@ -186,7 +222,7 @@ npm run test:race   # Standalone double-tap & cap-race proof
 - `25×` read lookups → **20 allowed, 5 throttled without freezing the store**
 - `15×` rotating spoofed session writes → **stopped by global ceiling (`≤ 12`), trips Main Switch**
 - `5×` simultaneous Approve taps → **1 refunded, 4 rejected**
-- `5×` parallel `₹1,500` refunds with `₹3,000` left → **2 succeeded, 3 blocked**
+- `4×` parallel `₹1,500` refunds with `₹3,000` left → **2 succeeded, 2 blocked**
 
 </details>
 
@@ -207,10 +243,12 @@ safe-agent-ops-gateway/
 │   ├── mcp-server.ts     # Official MCP stdio server
 │   ├── agent.ts          # Demo Groq support agent (pre-signed identity only)
 │   ├── run-agent.ts      # Trusted CLI host wrapper (signs demo session)
+│   ├── benchmark.ts      # 61-case adversarial security benchmark
 │   ├── test-suite.ts     # 83 live + 48 unit tests
 │   └── test-race.ts      # Concurrency proof
+├── render.yaml           # One-click Render blueprint (backend + bot)
 ├── supabase/migrations/  # 001–007 SQL migrations
-└── dashboard/            # React + Vite Realtime dashboard
+└── dashboard/            # React + Vite Realtime dashboard (incl. vercel.json)
 ```
 
 </details>

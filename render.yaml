@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: fusebox-gateway
+    runtime: node
+    plan: free
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm run start:server
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ENABLE_DEMO_SCENARIOS
+        value: "false"
+      - key: DASHBOARD_ORIGIN
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: ADMIN_RESET_TOKEN
+        sync: false
+      - key: AGENT_API_TOKEN
+        sync: false
+      - key: SESSION_ID_SECRET
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_ALLOWED_USER_ID
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
