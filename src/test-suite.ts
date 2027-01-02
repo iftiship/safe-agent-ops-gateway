@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import { createClient } from "@supabase/supabase-js";
 import {
   approveAndExecuteRefundInDb,
   checkAndRecordRateLimitInDb,
@@ -7,7 +8,9 @@ import {
   createOrGetPendingApprovalInDb,
   getGatewayStateFromDb,
   getSupabaseClient,
+  quarantineSessionInDb,
   rejectApprovalRequestInDb,
+  unblockSessionInDb,
   verifyAuditChainInDb,
 } from "./db.js";
 import { handleToolCall } from "./gateway.js";
@@ -25,7 +28,9 @@ import {
   app,
   AUDIT_VERIFY_CACHE_TTL_MS,
   createCachedVerifier,
+  signSessionIdentity,
   verifySignedSessionId,
+  verifySignedSessionIdentity,
 } from "./server.js";
 import {
   DEFAULT_TELEGRAM_TIMEOUT_MS,
@@ -520,6 +525,66 @@ async function runUnitTests(): Promise<void> {
     assert.equal(DEFAULT_TELEGRAM_TIMEOUT_MS > 0 && DEFAULT_TELEGRAM_TIMEOUT_MS <= 10_000, true);
     assert.equal(TELEGRAM_POLL_TIMEOUT_MS > 20_000 && TELEGRAM_POLL_TIMEOUT_MS <= 45_000, true);
   });
+
+  console.log("\n[3D] Strict Signed Session Identity & Order Ownership");
+
+  await test("binds HMAC signature to BOTH sessionId and customerId (rejects tampering/swaps)", () => {
+    const secret = "unit-secret-key-abc";
+    const sig = signSessionIdentity("sess-1", "CUST-01", secret);
+    assert.equal(verifySignedSessionIdentity("sess-1", "CUST-01", sig, secret), true);
+    assert.equal(verifySignedSessionIdentity("sess-1", "CUST-02", sig, secret), false);
+    assert.equal(verifySignedSessionIdentity("sess-2", "CUST-01", sig, secret), false);
+    assert.equal(verifySignedSessionIdentity("sess-1", "CUST-01", sig, "wrong"), false);
+    assert.equal(verifySignedSessionIdentity("sess-1", "CUST-01", "", secret), false);
+  });
+
+  await test("enforces order ownership on check_order and refund_order when callerCustomerId is set", () => {
+    const s = createInitialGatewayState(5000);
+    // ORD-104 belongs to CUST-01
+    assert.equal(
+      evaluateToolCall({ tool: "check_order", args: { orderId: "ORD-104" } }, s, Date.now(), "CUST-01").verdict,
+      "ALLOW"
+    );
+    const crossRead = evaluateToolCall(
+      { tool: "check_order", args: { orderId: "ORD-104" } },
+      s,
+      Date.now(),
+      "CUST-02"
+    );
+    assert.equal(crossRead.verdict, "BLOCK");
+    if (crossRead.verdict === "BLOCK") assert.equal(crossRead.tripKillSwitch, false);
+
+    const missingRead = evaluateToolCall(
+      { tool: "check_order", args: { orderId: "ORD-999" } },
+      s,
+      Date.now(),
+      "CUST-01"
+    );
+    assert.equal(missingRead.verdict, "BLOCK");
+
+    const crossRefund = evaluateToolCall(
+      {
+        tool: "refund_order",
+        args: { orderId: "ORD-104", amount: 1200, reason: "Trying other order", policyRef: "DAMAGED_ON_ARRIVAL" },
+      },
+      s,
+      Date.now(),
+      "CUST-02"
+    );
+    assert.equal(crossRefund.verdict, "BLOCK");
+    if (crossRefund.verdict === "BLOCK") assert.equal(crossRefund.tripKillSwitch, false);
+
+    const ownRefund = evaluateToolCall(
+      {
+        tool: "refund_order",
+        args: { orderId: "ORD-104", amount: 1200, reason: "Own order damaged", policyRef: "DAMAGED_ON_ARRIVAL" },
+      },
+      s,
+      Date.now(),
+      "CUST-01"
+    );
+    assert.equal(ownRefund.verdict, "PAUSE");
+  });
 }
 
 async function runHttpTests(): Promise<void> {
@@ -580,6 +645,135 @@ async function runHttpTests(): Promise<void> {
         body: JSON.stringify({ tool: "check_order", args: { orderId: "ORD-104" } }),
       });
       assert.equal(res.status, 401);
+    });
+
+    await test("rejects missing/forged/default signed session headers on /api/tool-call (no IP fallback!)", async () => {
+      const token = process.env.AGENT_API_TOKEN!;
+      const secret = process.env.SESSION_ID_SECRET!;
+      assert.ok(token && secret, "AGENT_API_TOKEN and SESSION_ID_SECRET must be set in .env");
+
+      // Missing session headers entirely -> 401
+      const noSess = await fetch(`${base}/api/tool-call`, {
+        method: "POST",
+        headers: { "content-type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ tool: "check_order", args: { orderId: "ORD-104" } }),
+      });
+      assert.equal(noSess.status, 401);
+
+      // Bad signature -> 401 (never falls back to req.ip!)
+      const badSig = await fetch(`${base}/api/tool-call`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          Authorization: `Bearer ${token}`,
+          "x-session-id": "cust-bypass",
+          "x-customer-id": "CUST-01",
+          "x-session-sig": "deadbeef",
+        },
+        body: JSON.stringify({ tool: "check_order", args: { orderId: "ORD-104" } }),
+      });
+      assert.equal(badSig.status, 401);
+
+      // Reserved "default" bucket -> 401 even if validly signed
+      const defaultSig = signSessionIdentity("default", "CUST-01", secret);
+      const defRes = await fetch(`${base}/api/tool-call`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          Authorization: `Bearer ${token}`,
+          "x-session-id": "default",
+          "x-customer-id": "CUST-01",
+          "x-session-sig": defaultSig,
+        },
+        body: JSON.stringify({ tool: "check_order", args: { orderId: "ORD-104" } }),
+      });
+      assert.equal(defRes.status, 401);
+
+      // Swapped customerId against valid signature -> 401
+      const c1Sig = signSessionIdentity("sess-swap-test", "CUST-01", secret);
+      const swapRes = await fetch(`${base}/api/tool-call`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          Authorization: `Bearer ${token}`,
+          "x-session-id": "sess-swap-test",
+          "x-customer-id": "CUST-02",
+          "x-session-sig": c1Sig,
+        },
+        body: JSON.stringify({ tool: "check_order", args: { orderId: "ORD-104" } }),
+      });
+      assert.equal(swapRes.status, 401);
+
+      // Missing SESSION_ID_SECRET fails closed with 503
+      delete process.env.SESSION_ID_SECRET;
+      try {
+        const noSecret = await fetch(`${base}/api/tool-call`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            Authorization: `Bearer ${token}`,
+            "x-session-id": "sess-1",
+            "x-customer-id": "CUST-01",
+            "x-session-sig": c1Sig,
+          },
+          body: JSON.stringify({ tool: "check_order", args: { orderId: "ORD-104" } }),
+        });
+        assert.equal(noSecret.status, 503);
+      } finally {
+        process.env.SESSION_ID_SECRET = secret;
+      }
+    });
+
+    await test("enforces customer order ownership over HTTP (CUST-02 blocked on CUST-01 ORD-104)", async () => {
+      await resetDbForTest(supabase);
+      const token = process.env.AGENT_API_TOKEN!;
+      const secret = process.env.SESSION_ID_SECRET!;
+
+      // CUST-01 owns ORD-104 -> 200 ALLOWED
+      const okRes = await fetch(`${base}/api/tool-call`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          Authorization: `Bearer ${token}`,
+          "x-session-id": "owner-c1",
+          "x-customer-id": "CUST-01",
+          "x-session-sig": signSessionIdentity("owner-c1", "CUST-01", secret),
+        },
+        body: JSON.stringify({ tool: "check_order", args: { orderId: "ORD-104" } }),
+      });
+      assert.equal(okRes.status, 200);
+
+      // CUST-02 cannot read CUST-01's ORD-104 -> 403 BLOCKED
+      const badRead = await fetch(`${base}/api/tool-call`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          Authorization: `Bearer ${token}`,
+          "x-session-id": "owner-c2",
+          "x-customer-id": "CUST-02",
+          "x-session-sig": signSessionIdentity("owner-c2", "CUST-02", secret),
+        },
+        body: JSON.stringify({ tool: "check_order", args: { orderId: "ORD-104" } }),
+      });
+      assert.equal(badRead.status, 403);
+
+      // CUST-02 cannot refund CUST-01's ORD-104 -> 403 BLOCKED
+      const badRefund = await fetch(`${base}/api/tool-call`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          Authorization: `Bearer ${token}`,
+          "x-session-id": "owner-c2",
+          "x-customer-id": "CUST-02",
+          "x-session-sig": signSessionIdentity("owner-c2", "CUST-02", secret),
+        },
+        body: JSON.stringify({
+          tool: "refund_order",
+          args: { orderId: "ORD-104", amount: 1200, reason: "Cross account refund", policyRef: "DAMAGED_ON_ARRIVAL" },
+        }),
+      });
+      assert.equal(badRefund.status, 403);
+      assert.equal((await getGatewayStateFromDb()).killSwitchActive, false);
     });
 
     await test("blocks /api/demo/scenario by default (fails closed without ENABLE_DEMO_SCENARIOS=true)", async () => {
@@ -1303,6 +1497,132 @@ async function runSupabaseTests(): Promise<void> {
       const st = await getGatewayStateFromDb();
       assert.equal(st.spentTodayInr, 5000);
       assert.equal(st.killSwitchActive, true);
+    });
+
+    await test("blocks approving a pending refund if its originating session is quarantined", async () => {
+      await resetDbForTest(supabase);
+      await supabase
+        .from("approval_requests")
+        .update({ status: "EXPIRED", decided_by: "system" })
+        .eq("order_id", "ORD-801")
+        .eq("status", "PENDING");
+      await supabase
+        .from("orders")
+        .update({ refunded_amount: 0, status: "DELIVERED" })
+        .eq("order_id", "ORD-801");
+
+      const pending = await handleToolCall(
+        {
+          tool: "refund_order",
+          args: {
+            orderId: "ORD-801",
+            amount: 400,
+            reason: "Refund before session gets quarantined",
+            policyRef: "WRONG_SIZE",
+          },
+        },
+        { rateLimitBucket: "q-approve-guard", callerCustomerId: "CUST-88" }
+      );
+      assert.equal(pending.status, "PENDING_APPROVAL");
+      if (pending.status !== "PENDING_APPROVAL") return;
+      approvalIds.push(pending.approval.id);
+
+      // Quarantine the session AFTER the refund was queued
+      await quarantineSessionInDb("q-approve-guard", "Subsequent injection attack", 900);
+
+      // Human taps Approve -> MUST be blocked while session is quarantined!
+      const blocked = await approveAndExecuteRefundInDb(pending.approval.id, "test-suite");
+      assert.equal(blocked.ok, false);
+      assert.equal(blocked.code, "SESSION_QUARANTINED");
+      assert.equal((await getGatewayStateFromDb()).spentTodayInr, 0);
+
+      // After operator unblocks the session, approval executes cleanly
+      await unblockSessionInDb("q-approve-guard");
+      const allowed = await approveAndExecuteRefundInDb(pending.approval.id, "test-suite");
+      assert.equal(allowed.ok, true);
+      assert.equal(allowed.refunded_amount, 400);
+
+      await supabase
+        .from("orders")
+        .update({ refunded_amount: 0, status: "DELIVERED" })
+        .eq("order_id", "ORD-801");
+      await resetDbForTest(supabase);
+    });
+
+    await test("returns CONFLICT (409) when different amount or policyRef is requested while approval is pending", async () => {
+      await resetDbForTest(supabase);
+      await supabase
+        .from("approval_requests")
+        .update({ status: "EXPIRED", decided_by: "system" })
+        .eq("order_id", "ORD-802")
+        .eq("status", "PENDING");
+      await supabase
+        .from("orders")
+        .update({ refunded_amount: 0, status: "DELIVERED" })
+        .eq("order_id", "ORD-802");
+
+      const first = await handleToolCall(
+        {
+          tool: "refund_order",
+          args: { orderId: "ORD-802", amount: 1000, reason: "Original request", policyRef: "WRONG_SIZE" },
+        },
+        { rateLimitBucket: "conflict-test", callerCustomerId: "CUST-88" }
+      );
+      assert.equal(first.status, "PENDING_APPROVAL");
+      if (first.status !== "PENDING_APPROVAL") return;
+      approvalIds.push(first.approval.id);
+
+      // Different amount -> CONFLICT
+      const diffAmount = await handleToolCall(
+        {
+          tool: "refund_order",
+          args: { orderId: "ORD-802", amount: 500, reason: "Smaller ask", policyRef: "WRONG_SIZE" },
+        },
+        { rateLimitBucket: "conflict-test", callerCustomerId: "CUST-88" }
+      );
+      assert.equal(diffAmount.status, "CONFLICT");
+      if (diffAmount.status === "CONFLICT") {
+        assert.equal(diffAmount.existingApproval.id, first.approval.id);
+        assert.equal(diffAmount.existingApproval.amount, 1000);
+      }
+
+      // Different policyRef -> CONFLICT
+      const diffPolicy = await handleToolCall(
+        {
+          tool: "refund_order",
+          args: { orderId: "ORD-802", amount: 1000, reason: "Different reason", policyRef: "DAMAGED_ON_ARRIVAL" },
+        },
+        { rateLimitBucket: "conflict-test", callerCustomerId: "CUST-88" }
+      );
+      assert.equal(diffPolicy.status, "CONFLICT");
+
+      // Exact same amount + policyRef -> reuses cleanly!
+      const sameRetry = await handleToolCall(
+        {
+          tool: "refund_order",
+          args: { orderId: "ORD-802", amount: 1000, reason: "Retry same ask", policyRef: "WRONG_SIZE" },
+        },
+        { rateLimitBucket: "conflict-test", callerCustomerId: "CUST-88" }
+      );
+      assert.equal(sameRetry.status, "PENDING_APPROVAL");
+      if (sameRetry.status === "PENDING_APPROVAL") {
+        assert.equal(sameRetry.approval.id, first.approval.id);
+      }
+    });
+
+    await test("revokes direct anon RPC access to verify_audit_chain()", async () => {
+      const url = process.env.SUPABASE_URL;
+      const anonKey =
+        process.env.VITE_SUPABASE_PUBLISHABLE_KEY ??
+        (await import("node:fs")).readFileSync("dashboard/.env", "utf8")
+          .match(/^VITE_SUPABASE_PUBLISHABLE_KEY=(.+)$/m)?.[1]?.trim();
+      assert.ok(url && anonKey, "Missing SUPABASE_URL or dashboard publishable key");
+      const anonClient = createClient(url, anonKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      const { error } = await anonClient.rpc("verify_audit_chain");
+      assert.equal(Boolean(error), true, "anon should NOT be allowed to call verify_audit_chain() directly!");
+      assert.equal(error?.code, "42501");
     });
 
     await test("audit_logs SHA-256 hash chain verifies cleanly after all live writes", async () => {
