@@ -1,10 +1,13 @@
 # Fusebox
 
 [![CI](https://github.com/iftiship/safe-agent-ops-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/iftiship/safe-agent-ops-gateway/actions/workflows/ci.yml)
+[![Live Demo](https://img.shields.io/badge/Live_Demo-safe--agent--ops--gateway.vercel.app-ff5a1f?logo=vercel&logoColor=white)](https://safe-agent-ops-gateway.vercel.app)
 ![License: MIT](https://img.shields.io/badge/License-MIT-orange.svg)
 
 **A safety switch for AI agents.**  
 *One bad user flips one breaker — the rest of your store keeps running.*
+
+🚀 **[Open Live Dashboard →](https://safe-agent-ops-gateway.vercel.app)** · 🎥 **[Watch 1-min Explainer](https://www.loom.com/share/231fa4616e89416aace4985d1e5364f5)** · *Backend health: [`fusebox-gateway.onrender.com/health`](https://fusebox-gateway.onrender.com/health) (free tier may take ~30–50s to wake).*
 
 AI support bots are helpful until one gets tricked into refunding ₹25,000, deleting a customer, or leaking private data. **Fusebox** sits between your AI agent and your real database so routine tasks run automatically, money-moving actions wait for **your tap on Telegram**, and bad behavior gets stopped cleanly.
 
@@ -207,7 +210,7 @@ npm run agent -- --session=cust-42 --customer=CUST-02 "Where is my order ORD-105
 <details>
 <summary><strong>☁️ Deploy Live (Render + Vercel — click to expand)</strong></summary>
 
-1. **Backend + Telegram bot (Render):** Connect this repo on [Render](https://render.com) — [`render.yaml`](render.yaml) auto-configures `npm ci --include=dev && npm run build`, `npm run start:server`, and `/health`. Fill in the required secrets (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `AGENT_API_TOKEN`, `ADMIN_RESET_TOKEN`, `SESSION_ID_SECRET`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_ID`, `GROQ_API_KEY`) and leave `ENABLE_DEMO_SCENARIOS=false`.
+1. **Backend + Telegram bot (Render):** Connect this repo on [Render](https://render.com) — [`render.yaml`](render.yaml) auto-configures `npm install --include=dev && npm run build`, `npm run start:server`, Node 22, and `/health`. Fill in the required secrets (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `AGENT_API_TOKEN`, `ADMIN_RESET_TOKEN`, `SESSION_ID_SECRET`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_ID`, `GROQ_API_KEY`) and leave `ENABLE_DEMO_SCENARIOS=false`.
 2. **Dashboard (Vercel):** Import this repo on [Vercel](https://vercel.com) with Root Directory set to `dashboard` ([`dashboard/vercel.json`](dashboard/vercel.json) handles Vite + SPA routing). Set `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, and `VITE_GATEWAY_URL` (your Render URL).
 3. **CORS:** Set `DASHBOARD_ORIGIN` on Render to your exact Vercel URL (e.g. `https://fusebox-demo.vercel.app`).
 
@@ -269,6 +272,6 @@ safe-agent-ops-gateway/
   - **Tamper-evident (not tamper-proof):** Hash chaining catches edits and mid-chain deletions, but tail truncation or DB-admin recomputation still requires anchoring the head hash outside Postgres.
   - **Daily cap trips Main Switch:** Going over ₹5,000 freezes the whole demo store intentionally; real stores would typically reject only that refund.
   - **Local MCP isolation:** Isolate `.env` away from any local coding agent running alongside MCP. `POST /api/tool-call` enforces strict HMAC-signed `x-session-id` + `x-customer-id` ownership checks (no unsigned fallback), and `verify_audit_chain()` is locked to `service_role` behind the gateway's 5s cache.
-- **Next steps:** Live public deploy (Railway/Render + Vercel), Redis/Upstash rate limiting for multi-region scale, and Microsoft Presidio / `libphonenumber-js` for global PII coverage.
+- **Next steps:** Redis/Upstash rate limiting for multi-region scale, Microsoft Presidio / `libphonenumber-js` for global PII coverage, and Supabase Auth + RLS on dashboard reads.
 
 See [SECURITY.md](SECURITY.md) for vulnerability reporting and production hardening guidance.
