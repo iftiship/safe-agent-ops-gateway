@@ -17,7 +17,12 @@ import {
   unblockSessionInDb,
   verifyAuditChainInDb,
 } from "./db.js";
-import { handleToolCall } from "./gateway.js";
+import {
+  clearBreakerAlertCache,
+  handleToolCall,
+  shouldSendBreakerAlert,
+  TELEGRAM_ALERT_DEDUPE_MS,
+} from "./gateway.js";
 import {
   createInitialGatewayState,
   evaluateToolCall,
@@ -825,6 +830,19 @@ async function runUnitTests(): Promise<void> {
       calls.map((c) => c.method),
       ["answerCallbackQuery", "editMessageText"]
     );
+  });
+
+  await test("dedupes repeated Telegram breaker alerts per session within cooldown", () => {
+    clearBreakerAlertCache();
+    const t0 = 1_000_000;
+    assert.equal(shouldSendBreakerAlert("troll-1:Session quarantined", t0), true);
+    assert.equal(shouldSendBreakerAlert("troll-1:Session quarantined", t0 + 10_000), false);
+    assert.equal(shouldSendBreakerAlert("troll-2:Session quarantined", t0 + 10_000), true);
+    assert.equal(
+      shouldSendBreakerAlert("troll-1:Session quarantined", t0 + TELEGRAM_ALERT_DEDUPE_MS + 1),
+      true
+    );
+    clearBreakerAlertCache();
   });
 }
 

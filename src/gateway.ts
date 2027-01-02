@@ -28,6 +28,31 @@ const inFlightTelegramApprovalIds = new Set<string>();
 const recentlySentTelegramApprovalIds = new Map<string, number>();
 const TELEGRAM_SENT_DEDUPE_MS = 2 * 60 * 1000;
 
+// Prevents repeated retries from an already-quarantined session from spamming Telegram alerts.
+const recentlySentAlertKeys = new Map<string, number>();
+export const TELEGRAM_ALERT_DEDUPE_MS = 2 * 60 * 1000;
+
+export function shouldSendBreakerAlert(
+  key: string,
+  nowMs: number = Date.now(),
+  ttlMs: number = TELEGRAM_ALERT_DEDUPE_MS
+): boolean {
+  for (const [k, ts] of recentlySentAlertKeys) {
+    if (nowMs - ts >= ttlMs) {
+      recentlySentAlertKeys.delete(k);
+    }
+  }
+  if (recentlySentAlertKeys.has(key)) {
+    return false;
+  }
+  recentlySentAlertKeys.set(key, nowMs);
+  return true;
+}
+
+export function clearBreakerAlertCache(): void {
+  recentlySentAlertKeys.clear();
+}
+
 function wasTelegramRecentlySent(approvalId: string): boolean {
   const now = Date.now();
   for (const [id, ts] of recentlySentTelegramApprovalIds) {
@@ -183,7 +208,11 @@ export async function handleToolCall(
       tripKillSwitch: tripped,
     });
 
-    if ((tripped || quarantined) && options.onKillSwitchTripped) {
+    if (
+      (tripped || quarantined) &&
+      options.onKillSwitchTripped &&
+      shouldSendBreakerAlert(`${bucket}:${reason}`)
+    ) {
       try {
         await options.onKillSwitchTripped(reason);
       } catch (err) {
@@ -435,7 +464,11 @@ export async function handleToolCall(
     tripKillSwitch: shouldTripMainSwitch,
   });
 
-  if ((shouldTripMainSwitch || shouldQuarantineSession) && options.onKillSwitchTripped) {
+  if (
+    (shouldTripMainSwitch || shouldQuarantineSession) &&
+    options.onKillSwitchTripped &&
+    shouldSendBreakerAlert(`${bucket}:${loggedReason}`)
+  ) {
     try {
       await options.onKillSwitchTripped(loggedReason);
     } catch (err) {
