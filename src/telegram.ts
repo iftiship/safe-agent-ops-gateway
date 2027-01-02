@@ -208,6 +208,12 @@ async function handleCallbackQuery(
       toastText = "Approval expired!";
       finalHeader = "⏰ <b>EXPIRED</b>";
       finalDetail = "Too late — request timed out and was blocked.";
+    } else if (result.code === "SESSION_QUARANTINED") {
+      toastText = "Blocked: requesting session is quarantined.";
+      finalHeader = "🛑 <b>SESSION QUARANTINED</b>";
+      finalDetail = escapeHtml(
+        result.message ?? "Originating session is quarantined; refund blocked."
+      );
     } else {
       toastText = result.message ?? result.code;
       finalHeader = "🛑 <b>NOT EXECUTED</b>";

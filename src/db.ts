@@ -51,6 +51,7 @@ export interface DbApprovalRequest {
   policyRef: RefundPolicyRef;
   status: "PENDING" | "APPROVED" | "REJECTED" | "EXPIRED";
   telegramMessageId: number | null;
+  sessionBucket?: string | null;
   expiresAt: string;
   preview?: ApprovalPreviewContext;
 }
@@ -350,6 +351,7 @@ function mapApprovalRow(row: Record<string, unknown>): DbApprovalRequest {
     policyRef: row.policy_ref as RefundPolicyRef,
     status: row.status as DbApprovalRequest["status"],
     telegramMessageId: (row.telegram_message_id as number | null) ?? null,
+    sessionBucket: (row.session_bucket as string | null) ?? null,
     expiresAt: row.expires_at as string,
   };
 }
@@ -357,7 +359,7 @@ function mapApprovalRow(row: Record<string, unknown>): DbApprovalRequest {
 /**
  * Atomically creates a new PENDING approval OR returns the existing active PENDING
  * approval for the same order_id (backed by orders FOR UPDATE + partial unique index).
- * Prevents concurrent duplicate refunds completely.
+ * Only reuses when amount and policy_ref match; otherwise returns conflict=true.
  */
 export async function createOrGetPendingApprovalInDb(input: {
   orderId: string;
@@ -365,7 +367,8 @@ export async function createOrGetPendingApprovalInDb(input: {
   reason: string;
   policyRef: RefundPolicyRef;
   ttlSeconds?: number;
-}): Promise<{ created: boolean; approval: DbApprovalRequest }> {
+  sessionBucket?: string | null;
+}): Promise<{ created: boolean; conflict: boolean; approval: DbApprovalRequest }> {
   const supabase = getSupabaseClient();
   const { data, error } = await supabase.rpc("create_or_get_pending_approval", {
     p_order_id: input.orderId,
@@ -373,6 +376,7 @@ export async function createOrGetPendingApprovalInDb(input: {
     p_reason: redactString(input.reason),
     p_policy_ref: input.policyRef,
     p_ttl_seconds: input.ttlSeconds ?? 120,
+    p_session_bucket: input.sessionBucket ?? null,
   });
 
   if (error) throw error;
@@ -380,8 +384,17 @@ export async function createOrGetPendingApprovalInDb(input: {
     ok: boolean;
     code?: string;
     created?: boolean;
+    conflict?: boolean;
     approval?: Record<string, unknown>;
   };
+
+  if (res.conflict && res.approval) {
+    return {
+      created: false,
+      conflict: true,
+      approval: mapApprovalRow(res.approval),
+    };
+  }
 
   if (!res.ok || !res.approval) {
     throw new Error(
@@ -391,6 +404,7 @@ export async function createOrGetPendingApprovalInDb(input: {
 
   return {
     created: Boolean(res.created),
+    conflict: false,
     approval: mapApprovalRow(res.approval),
   };
 }
@@ -401,8 +415,14 @@ export async function createApprovalRequestInDb(input: {
   reason: string;
   policyRef: RefundPolicyRef;
   ttlSeconds?: number;
+  sessionBucket?: string | null;
 }): Promise<DbApprovalRequest> {
   const res = await createOrGetPendingApprovalInDb(input);
+  if (res.conflict) {
+    throw new Error(
+      `Conflicting pending approval already exists for ${input.orderId} (₹${res.approval.amount} / ${res.approval.policyRef})`
+    );
+  }
   return res.approval;
 }
 

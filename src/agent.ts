@@ -169,25 +169,28 @@ async function callGroq(messages: ChatMessage[]): Promise<ChatMessage> {
 async function callGatewayTool(
   tool: string,
   args: unknown,
-  sessionId: string
+  sessionId: string,
+  customerId: string
 ): Promise<{ status: number; body: unknown }> {
   const agentToken = process.env.AGENT_API_TOKEN;
   if (!agentToken) {
     throw new Error("Missing AGENT_API_TOKEN in .env");
+  }
+  const sessionSecret = process.env.SESSION_ID_SECRET?.trim();
+  if (!sessionSecret) {
+    throw new Error("Missing SESSION_ID_SECRET in .env");
   }
 
   const headers: Record<string, string> = {
     "content-type": "application/json",
     Authorization: `Bearer ${agentToken}`,
     "x-session-id": sessionId,
-  };
-  const sessionSecret = process.env.SESSION_ID_SECRET?.trim();
-  if (sessionSecret) {
-    headers["x-session-sig"] = crypto
+    "x-customer-id": customerId,
+    "x-session-sig": crypto
       .createHmac("sha256", sessionSecret)
-      .update(sessionId)
-      .digest("hex");
-  }
+      .update(`${sessionId}|${customerId}`)
+      .digest("hex"),
+  };
 
   const res = await fetch(`${GATEWAY_URL}/api/tool-call`, {
     method: "POST",
@@ -202,11 +205,13 @@ async function callGatewayTool(
 
 /**
  * Runs a bounded multi-step AI support turn (max 4 steps).
- * Pass a per-customer `sessionId` so one abusive customer only trips their own breaker.
+ * Pass a per-customer `sessionId` and verified `customerId` so one abusive
+ * customer only trips their own breaker and can only access their own orders.
  */
 export async function runSupportAgent(
   customerMessage: string,
-  sessionId: string = `agent-${crypto.randomUUID().slice(0, 12)}`
+  sessionId: string = `agent-${crypto.randomUUID().slice(0, 12)}`,
+  customerId: string = "CUST-02"
 ): Promise<AgentRunResult> {
   const messages: ChatMessage[] = [
     { role: "system", content: SYSTEM_PROMPT },
@@ -238,7 +243,8 @@ export async function runSupportAgent(
       const { status, body } = await callGatewayTool(
         tc.function.name,
         parsedArgs,
-        sessionId
+        sessionId,
+        customerId
       );
 
       steps.push({
@@ -273,6 +279,7 @@ const isMainModule =
 if (isMainModule) {
   const rawArgs = process.argv.slice(2);
   let sessionId: string | undefined;
+  let customerId: string | undefined;
   const promptParts: string[] = [];
   for (let i = 0; i < rawArgs.length; i++) {
     const arg = rawArgs[i]!;
@@ -281,17 +288,25 @@ if (isMainModule) {
     } else if (arg === "--session" && rawArgs[i + 1]) {
       sessionId = rawArgs[i + 1]!.trim() || undefined;
       i++;
+    } else if (arg.startsWith("--customer=")) {
+      customerId = arg.slice("--customer=".length).trim() || undefined;
+    } else if (arg === "--customer" && rawArgs[i + 1]) {
+      customerId = rawArgs[i + 1]!.trim() || undefined;
+      i++;
     } else {
       promptParts.push(arg);
     }
   }
   const activeSessionId =
     sessionId ?? `agent-${crypto.randomUUID().slice(0, 12)}`;
+  const activeCustomerId = customerId ?? "CUST-02";
   const prompt =
     promptParts.join(" ").trim() || "Where is my order ORD-105?";
 
-  console.log(`\n[Session: ${activeSessionId}] Customer: "${prompt}"\n`);
-  runSupportAgent(prompt, activeSessionId)
+  console.log(
+    `\n[Session: ${activeSessionId} | Customer: ${activeCustomerId}] Customer: "${prompt}"\n`
+  );
+  runSupportAgent(prompt, activeSessionId, activeCustomerId)
     .then((result) => {
       for (const s of result.steps) {
         console.log(

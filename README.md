@@ -106,8 +106,8 @@ A few places this fits right in:
 
 ## Quick Stats
 
-- **68** live end-to-end security & concurrency tests (`npm test`)
-- **38** offline unit, DLP & approval-card tests running on every push via GitHub Actions (`npm run test:unit`)
+- **75** live end-to-end security & concurrency tests (`npm test`)
+- **40** offline unit, DLP & approval-card tests running on every push via GitHub Actions (`npm run test:unit`)
 - **Stack:** TypeScript · Express · Official MCP SDK · Supabase Postgres · Groq · Telegram Bot API · React (Vite)
 
 ---
@@ -120,9 +120,9 @@ A few places this fits right in:
 # Backend
 cp .env.example .env
 # Fill in: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, TELEGRAM_BOT_TOKEN,
-# TELEGRAM_ALLOWED_USER_ID, GROQ_API_KEY, ADMIN_RESET_TOKEN, AGENT_API_TOKEN
+# TELEGRAM_ALLOWED_USER_ID, GROQ_API_KEY, ADMIN_RESET_TOKEN, AGENT_API_TOKEN,
+# SESSION_ID_SECRET (required — signs x-session-id|x-customer-id on /api/tool-call)
 # Optional:
-#   SESSION_ID_SECRET       — HMAC secret to prevent spoofing x-session-id
 #   ENABLE_DEMO_SCENARIOS   — set "true" locally for dashboard simulator buttons
 
 # Dashboard
@@ -137,6 +137,7 @@ cp dashboard/.env.example dashboard/.env
 4. `supabase/migrations/004_dedupe_sliding_window_and_pending_status.sql`
 5. `supabase/migrations/005_session_quarantine.sql`
 6. `supabase/migrations/006_audit_hash_chain.sql`
+7. `supabase/migrations/007_security_hardening.sql`
 
 ### 3. Start backend & dashboard
 ```bash
@@ -152,7 +153,7 @@ npm run dev             # http://localhost:5173
 
 ### 4. Try the demo AI agent
 ```bash
-npm run agent -- --session=cust-42 "Where is my order ORD-105?"
+npm run agent -- --session=cust-42 --customer=CUST-02 "Where is my order ORD-105?"
 ```
 
 ### 5. Plug into Claude Desktop / Cursor (MCP)
@@ -175,8 +176,8 @@ npm run agent -- --session=cust-42 "Where is my order ORD-105?"
 
 ```bash
 npm run typecheck   # Strict TypeScript check
-npm run test:unit   # 38 offline unit, DLP & approval-card tests (runs in GitHub Actions)
-npm test            # 68 full tests (Zod, Policy, DLP, HTTP auth, hash chain, live Supabase races)
+npm run test:unit   # 40 offline unit, DLP & approval-card tests (runs in GitHub Actions)
+npm test            # 75 full tests (Zod, Policy, DLP, HTTP auth, ownership, hash chain, live Supabase races)
 npm run test:race   # Standalone double-tap & cap-race proof
 ```
 
@@ -205,9 +206,9 @@ safe-agent-ops-gateway/
 │   ├── server.ts         # Express API, auth & demo simulator
 │   ├── mcp-server.ts     # Official MCP stdio server
 │   ├── agent.ts          # Demo Groq support agent
-│   ├── test-suite.ts     # 68 live + 38 unit tests
+│   ├── test-suite.ts     # 75 live + 40 unit tests
 │   └── test-race.ts      # Concurrency proof
-├── supabase/migrations/  # 001–006 SQL migrations
+├── supabase/migrations/  # 001–007 SQL migrations
 └── dashboard/            # React + Vite Realtime dashboard
 ```
 
@@ -219,10 +220,9 @@ safe-agent-ops-gateway/
 
 - **Demo database access:** `audit_logs`, `approval_requests`, `gateway_state`, and `quarantined_sessions` are read-only public so the demo dashboard works without login. Add **Supabase Auth** before using real customer data (`orders` and `rate_limit_events` have zero public access).
 - **Demo trade-offs (good to know):**
-  - **No requester ownership check yet:** Fusebox checks order validity/status, not whether the chat user owns that order.
   - **Tamper-evident (not tamper-proof):** Hash chaining catches edits and mid-chain deletions, but tail truncation or DB-admin recomputation still requires anchoring the head hash outside Postgres.
   - **Daily cap trips Main Switch:** Going over ₹5,000 freezes the whole demo store intentionally; real stores would typically reject only that refund.
-  - **Optional HMAC & local MCP:** Set `SESSION_ID_SECRET` in production to prevent spoofed session IDs, and isolate `.env` away from any local coding agent running alongside MCP.
+  - **Local MCP isolation:** Isolate `.env` away from any local coding agent running alongside MCP. `POST /api/tool-call` enforces strict HMAC-signed `x-session-id` + `x-customer-id` ownership checks (no unsigned fallback), and `verify_audit_chain()` is locked to `service_role` behind the gateway's 5s cache.
 - **Next steps:** Live public deploy (Railway/Render + Vercel), Redis/Upstash rate limiting for multi-region scale, and Microsoft Presidio / `libphonenumber-js` for global PII coverage.
 
 See [SECURITY.md](SECURITY.md) for vulnerability reporting and production hardening guidance.
