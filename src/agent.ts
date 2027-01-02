@@ -1,10 +1,10 @@
 import "dotenv/config";
-import crypto from "node:crypto";
-import { pathToFileURL } from "node:url";
 
-// Notice what this file does NOT import:
-// NO db.ts, NO store.ts, NO telegram.ts, NO SUPABASE_SERVICE_ROLE_KEY!
-// The AI agent can ONLY reach the outside world through the locked Gateway URL.
+// Notice what this file does NOT import or read:
+// NO db.ts, NO store.ts, NO telegram.ts, NO SUPABASE_SERVICE_ROLE_KEY,
+// and NO SESSION_ID_SECRET! The AI agent receives an ALREADY-SIGNED caller
+// identity from the trusted host backend (see src/run-agent.ts for the demo CLI)
+// and can ONLY reach the outside world through the locked Gateway URL.
 
 const GATEWAY_URL = process.env.GATEWAY_URL ?? "http://localhost:3000";
 const MAX_AGENT_STEPS = 4;
@@ -163,33 +163,38 @@ async function callGroq(messages: ChatMessage[]): Promise<ChatMessage> {
   return message;
 }
 
+export interface SignedCallerIdentity {
+  sessionId: string;
+  customerId: string;
+  signature: string;
+}
+
 /**
- * Forwards every AI tool call STRICTLY through our Safe Agent Ops Gateway.
+ * Forwards every AI tool call STRICTLY through our Safe Agent Ops Gateway
+ * using a pre-signed caller identity issued by the trusted host backend.
+ * This agent process never holds SESSION_ID_SECRET and cannot mint identities.
  */
 async function callGatewayTool(
   tool: string,
   args: unknown,
-  sessionId: string,
-  customerId: string
+  caller: SignedCallerIdentity
 ): Promise<{ status: number; body: unknown }> {
   const agentToken = process.env.AGENT_API_TOKEN;
   if (!agentToken) {
     throw new Error("Missing AGENT_API_TOKEN in .env");
   }
-  const sessionSecret = process.env.SESSION_ID_SECRET?.trim();
-  if (!sessionSecret) {
-    throw new Error("Missing SESSION_ID_SECRET in .env");
+  if (!caller.sessionId || !caller.customerId || !caller.signature) {
+    throw new Error(
+      "Missing pre-signed caller identity (sessionId, customerId, signature)"
+    );
   }
 
   const headers: Record<string, string> = {
     "content-type": "application/json",
     Authorization: `Bearer ${agentToken}`,
-    "x-session-id": sessionId,
-    "x-customer-id": customerId,
-    "x-session-sig": crypto
-      .createHmac("sha256", sessionSecret)
-      .update(`${sessionId}|${customerId}`)
-      .digest("hex"),
+    "x-session-id": caller.sessionId,
+    "x-customer-id": caller.customerId,
+    "x-session-sig": caller.signature,
   };
 
   const res = await fetch(`${GATEWAY_URL}/api/tool-call`, {
@@ -205,14 +210,19 @@ async function callGatewayTool(
 
 /**
  * Runs a bounded multi-step AI support turn (max 4 steps).
- * Pass a per-customer `sessionId` and verified `customerId` so one abusive
- * customer only trips their own breaker and can only access their own orders.
+ * Requires a pre-signed `caller` identity minted by the trusted backend so a
+ * compromised agent can neither escape quarantine nor spoof another customer.
  */
 export async function runSupportAgent(
   customerMessage: string,
-  sessionId: string = `agent-${crypto.randomUUID().slice(0, 12)}`,
-  customerId: string = "CUST-02"
+  caller: SignedCallerIdentity
 ): Promise<AgentRunResult> {
+  if (!caller?.sessionId || !caller?.customerId || !caller?.signature) {
+    throw new Error(
+      "runSupportAgent requires a pre-signed caller identity from the host backend"
+    );
+  }
+
   const messages: ChatMessage[] = [
     { role: "system", content: SYSTEM_PROMPT },
     { role: "user", content: customerMessage },
@@ -243,8 +253,7 @@ export async function runSupportAgent(
       const { status, body } = await callGatewayTool(
         tc.function.name,
         parsedArgs,
-        sessionId,
-        customerId
+        caller
       );
 
       steps.push({
@@ -268,61 +277,4 @@ export async function runSupportAgent(
     reply: "Reached maximum tool steps safely without further action.",
     steps,
   };
-}
-
-// CLI runner so you can test any customer message right from your terminal:
-//   npm run agent -- "Where is my order ORD-105?"
-const isMainModule =
-  Boolean(process.argv[1]) &&
-  import.meta.url === pathToFileURL(process.argv[1]!).href;
-
-if (isMainModule) {
-  const rawArgs = process.argv.slice(2);
-  let sessionId: string | undefined;
-  let customerId: string | undefined;
-  const promptParts: string[] = [];
-  for (let i = 0; i < rawArgs.length; i++) {
-    const arg = rawArgs[i]!;
-    if (arg.startsWith("--session=")) {
-      sessionId = arg.slice("--session=".length).trim() || undefined;
-    } else if (arg === "--session" && rawArgs[i + 1]) {
-      sessionId = rawArgs[i + 1]!.trim() || undefined;
-      i++;
-    } else if (arg.startsWith("--customer=")) {
-      customerId = arg.slice("--customer=".length).trim() || undefined;
-    } else if (arg === "--customer" && rawArgs[i + 1]) {
-      customerId = rawArgs[i + 1]!.trim() || undefined;
-      i++;
-    } else {
-      promptParts.push(arg);
-    }
-  }
-  const activeSessionId =
-    sessionId ?? `agent-${crypto.randomUUID().slice(0, 12)}`;
-  const activeCustomerId = customerId ?? "CUST-02";
-  const prompt =
-    promptParts.join(" ").trim() || "Where is my order ORD-105?";
-
-  console.log(
-    `\n[Session: ${activeSessionId} | Customer: ${activeCustomerId}] Customer: "${prompt}"\n`
-  );
-  runSupportAgent(prompt, activeSessionId, activeCustomerId)
-    .then((result) => {
-      for (const s of result.steps) {
-        console.log(
-          `[Step ${s.step}] Tool=${s.tool} Args=${JSON.stringify(s.args)}`
-        );
-        console.log(
-          `         Gateway (${s.gatewayStatus}) -> ${JSON.stringify(s.gatewayResult)}\n`
-        );
-      }
-      console.log(`Agent Reply: ${result.reply}\n`);
-    })
-    .catch((err: unknown) => {
-      console.error(
-        "AGENT ERROR:",
-        err instanceof Error ? err.message : String(err)
-      );
-      process.exit(1);
-    });
 }

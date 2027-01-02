@@ -10,8 +10,8 @@ const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function getTelegramConfig(): { token: string; allowedUserId: string } {
-  const token = process.env.TELEGRAM_BOT_TOKEN;
-  const allowedUserId = process.env.TELEGRAM_ALLOWED_USER_ID;
+  const token = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  const allowedUserId = process.env.TELEGRAM_ALLOWED_USER_ID?.trim();
 
   if (!token || !allowedUserId) {
     throw new Error(
@@ -24,7 +24,8 @@ function getTelegramConfig(): { token: string; allowedUserId: string } {
 
 export function isTelegramConfigured(): boolean {
   return Boolean(
-    process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_ALLOWED_USER_ID
+    process.env.TELEGRAM_BOT_TOKEN?.trim() &&
+      process.env.TELEGRAM_ALLOWED_USER_ID?.trim()
   );
 }
 
@@ -149,28 +150,61 @@ export async function sendKillSwitchAlert(reason: string): Promise<void> {
   });
 }
 
-interface TelegramUpdate {
-  update_id: number;
-  callback_query?: {
-    id: string;
-    from: { id: number; username?: string; first_name?: string };
-    data?: string;
-    message?: { chat: { id: number }; message_id: number; text?: string };
-  };
+export interface TelegramCallbackQuery {
+  id: string;
+  from: { id: number; username?: string; first_name?: string };
+  data?: string;
+  message?: { chat: { id: number }; message_id: number; text?: string };
 }
 
-async function handleCallbackQuery(
-  cb: NonNullable<TelegramUpdate["callback_query"]>
+interface TelegramUpdate {
+  update_id: number;
+  callback_query?: TelegramCallbackQuery;
+}
+
+export interface CallbackQueryDeps {
+  allowedUserId?: string;
+  apiFn?: typeof telegramApi;
+  approveFn?: typeof approveAndExecuteRefundInDb;
+  rejectFn?: typeof rejectApprovalRequestInDb;
+}
+
+export async function handleCallbackQuery(
+  cb: TelegramCallbackQuery,
+  deps: CallbackQueryDeps = {}
 ): Promise<void> {
-  const { allowedUserId } = getTelegramConfig();
+  const allowedUserId = deps.allowedUserId ?? getTelegramConfig().allowedUserId;
+  const apiFn = deps.apiFn ?? telegramApi;
+  const approveFn = deps.approveFn ?? approveAndExecuteRefundInDb;
+  const rejectFn = deps.rejectFn ?? rejectApprovalRequestInDb;
+
+  async function safeAnswer(
+    text: string,
+    showAlert: boolean = false
+  ): Promise<void> {
+    try {
+      const res = await apiFn("answerCallbackQuery", {
+        callback_query_id: cb.id,
+        text,
+        show_alert: showAlert,
+      });
+      if (!res.ok) {
+        console.error(
+          "[TELEGRAM ANSWER ERROR]",
+          res.description ?? "unknown Telegram API error"
+        );
+      }
+    } catch (err) {
+      console.error(
+        "[TELEGRAM ANSWER ERROR]",
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+  }
 
   // Security check #1: ONLY accept taps from your allowlisted Telegram user ID
   if (String(cb.from.id) !== allowedUserId) {
-    await telegramApi("answerCallbackQuery", {
-      callback_query_id: cb.id,
-      text: "Unauthorized user.",
-      show_alert: true,
-    });
+    await safeAnswer("Unauthorized user.", true);
     return;
   }
 
@@ -182,11 +216,7 @@ async function handleCallbackQuery(
     !approvalId ||
     !UUID_REGEX.test(approvalId)
   ) {
-    await telegramApi("answerCallbackQuery", {
-      callback_query_id: cb.id,
-      text: "Invalid approval action.",
-      show_alert: true,
-    });
+    await safeAnswer("Invalid approval action.", true);
     return;
   }
 
@@ -195,56 +225,78 @@ async function handleCallbackQuery(
     : `telegram:${cb.from.id}`;
 
   let toastText = "";
+  let showAlert = false;
   let finalHeader = "";
   let finalDetail = "";
 
-  if (action === "approve") {
-    const result = await approveAndExecuteRefundInDb(approvalId, actor);
-    if (result.ok) {
-      toastText = `Refunded ₹${result.amount} on ${result.order_id}`;
-      finalHeader = "✅ <b>APPROVED &amp; REFUNDED</b>";
-      finalDetail = `Order <code>${escapeHtml(result.order_id ?? "")}</code> — ₹${result.amount}\nDaily spend: ₹${result.spent_today_inr} / ₹${result.daily_cap_inr}`;
-    } else if (result.code === "EXPIRED") {
-      toastText = "Approval expired!";
-      finalHeader = "⏰ <b>EXPIRED</b>";
-      finalDetail = "Too late — request timed out and was blocked.";
-    } else if (result.code === "SESSION_QUARANTINED") {
-      toastText = "Blocked: requesting session is quarantined.";
-      finalHeader = "🛑 <b>SESSION QUARANTINED</b>";
-      finalDetail = escapeHtml(
-        result.message ?? "Originating session is quarantined; refund blocked."
-      );
+  try {
+    if (action === "approve") {
+      const result = await approveFn(approvalId, actor);
+      if (result.ok) {
+        toastText = `Refunded ₹${result.amount} on ${result.order_id}`;
+        finalHeader = "✅ <b>APPROVED &amp; REFUNDED</b>";
+        finalDetail = `Order <code>${escapeHtml(result.order_id ?? "")}</code> — ₹${result.amount}\nDaily spend: ₹${result.spent_today_inr} / ₹${result.daily_cap_inr}`;
+      } else if (result.code === "EXPIRED") {
+        toastText = "Approval expired!";
+        finalHeader = "⏰ <b>EXPIRED</b>";
+        finalDetail = "Too late — request timed out and was blocked.";
+      } else if (result.code === "SESSION_QUARANTINED") {
+        toastText = "Blocked: requesting session is quarantined.";
+        showAlert = true;
+        finalHeader = "🛑 <b>SESSION QUARANTINED</b>";
+        finalDetail = escapeHtml(
+          result.message ?? "Originating session is quarantined; refund blocked."
+        );
+      } else {
+        toastText = result.message ?? result.code;
+        finalHeader = "🛑 <b>NOT EXECUTED</b>";
+        finalDetail = escapeHtml(result.message ?? result.code);
+      }
     } else {
-      toastText = result.message ?? result.code;
-      finalHeader = "🛑 <b>NOT EXECUTED</b>";
-      finalDetail = escapeHtml(result.message ?? result.code);
+      const result = await rejectFn(approvalId, actor);
+      if (result.ok) {
+        toastText = "Refund rejected.";
+        finalHeader = "❌ <b>REJECTED</b>";
+        finalDetail = escapeHtml(result.message);
+      } else {
+        toastText = result.message;
+        finalHeader = "ℹ️ <b>ALREADY DECIDED</b>";
+        finalDetail = escapeHtml(result.message);
+      }
     }
-  } else {
-    const result = await rejectApprovalRequestInDb(approvalId, actor);
-    if (result.ok) {
-      toastText = "Refund rejected.";
-      finalHeader = "❌ <b>REJECTED</b>";
-      finalDetail = escapeHtml(result.message);
-    } else {
-      toastText = result.message;
-      finalHeader = "ℹ️ <b>ALREADY DECIDED</b>";
-      finalDetail = escapeHtml(result.message);
-    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[TELEGRAM CALLBACK ERROR] action=${action} id=${approvalId}`, msg);
+    // Always answer Telegram so the button never spins forever on a DB error
+    await safeAnswer("Could not process decision — please try again.", true);
+    return;
   }
 
-  await telegramApi("answerCallbackQuery", {
-    callback_query_id: cb.id,
-    text: toastText,
-  });
+  // Telegram limits callback toast text to 200 characters
+  await safeAnswer(toastText.slice(0, 200), showAlert);
 
   // Remove inline buttons immediately so double-tapping is visually impossible too
   if (cb.message) {
-    await telegramApi("editMessageText", {
-      chat_id: cb.message.chat.id,
-      message_id: cb.message.message_id,
-      parse_mode: "HTML",
-      text: `${finalHeader}\n\n${finalDetail}\n\n<i>Decided by ${escapeHtml(actor)}</i>`,
-    });
+    try {
+      const editRes = await apiFn("editMessageText", {
+        chat_id: cb.message.chat.id,
+        message_id: cb.message.message_id,
+        parse_mode: "HTML",
+        text: `${finalHeader}\n\n${finalDetail}\n\n<i>Decided by ${escapeHtml(actor)}</i>`,
+        reply_markup: { inline_keyboard: [] },
+      });
+      if (!editRes.ok) {
+        console.error(
+          "[TELEGRAM EDIT ERROR]",
+          editRes.description ?? "unknown Telegram API error"
+        );
+      }
+    } catch (err) {
+      console.error(
+        "[TELEGRAM EDIT ERROR]",
+        err instanceof Error ? err.message : String(err)
+      );
+    }
   }
 }
 

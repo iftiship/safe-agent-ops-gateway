@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createClient } from "@supabase/supabase-js";
+import { runSupportAgent } from "./agent.js";
 import {
   approveAndExecuteRefundInDb,
   checkAndRecordRateLimitInDb,
@@ -33,8 +37,13 @@ import {
   verifySignedSessionIdentity,
 } from "./server.js";
 import {
+  resolveMcpCallerConfig,
+  runMcpGatewayCall,
+} from "./mcp-server.js";
+import {
   DEFAULT_TELEGRAM_TIMEOUT_MS,
   formatApprovalCardText,
+  handleCallbackQuery,
   TELEGRAM_POLL_TIMEOUT_MS,
 } from "./telegram.js";
 
@@ -584,6 +593,238 @@ async function runUnitTests(): Promise<void> {
       "CUST-01"
     );
     assert.equal(ownRefund.verdict, "PAUSE");
+  });
+
+  console.log("\n[3E] Trust Boundary (Agent/MCP) & Telegram Callback Hardening");
+
+  await test("agent.ts never reads SESSION_ID_SECRET and requires a pre-signed caller", async () => {
+    const agentPath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "agent.ts"
+    );
+    const source = fs.readFileSync(agentPath, "utf8");
+    const codeOnly = source
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    assert.equal(codeOnly.includes("SESSION_ID_SECRET"), false);
+    assert.equal(codeOnly.includes("createHmac"), false);
+    await assert.rejects(
+      () => runSupportAgent("hi", { sessionId: "s1", customerId: "CUST-01", signature: "" }),
+      /pre-signed caller identity/i
+    );
+  });
+
+  await test("MCP server fails closed without valid MCP_CUSTOMER_ID", async () => {
+    const missing = resolveMcpCallerConfig({});
+    assert.equal(missing.ok, false);
+    if (!missing.ok) assert.equal(missing.response.status, "BLOCKED");
+
+    const invalid = resolveMcpCallerConfig({ MCP_CUSTOMER_ID: "admin" });
+    assert.equal(invalid.ok, false);
+
+    let gatewayCalled = false;
+    const mcpRes = await runMcpGatewayCall(
+      { tool: "check_order", args: { orderId: "ORD-104" } },
+      {},
+      async () => {
+        gatewayCalled = true;
+        return { status: "ALLOWED", reason: "ok", data: null };
+      }
+    );
+    assert.equal(gatewayCalled, false);
+    assert.equal(mcpRes.isError, true);
+    assert.match(mcpRes.content[0]!.text, /MCP_CUSTOMER_ID/);
+  });
+
+  await test("MCP server binds valid MCP_CUSTOMER_ID and defaults session bucket safely", async () => {
+    const resolved = resolveMcpCallerConfig({ MCP_CUSTOMER_ID: "CUST-02" });
+    assert.equal(resolved.ok, true);
+    if (resolved.ok) {
+      assert.equal(resolved.callerCustomerId, "CUST-02");
+      assert.equal(resolved.rateLimitBucket, "mcp-cust-02");
+    }
+
+    const noDefault = resolveMcpCallerConfig({
+      MCP_CUSTOMER_ID: "CUST-02",
+      MCP_SESSION_ID: "default",
+    });
+    assert.equal(noDefault.ok, true);
+    if (noDefault.ok) {
+      assert.equal(noDefault.rateLimitBucket, "mcp-cust-02");
+    }
+
+    let seenCustomer: string | undefined;
+    let seenBucket: string | undefined;
+    await runMcpGatewayCall(
+      { tool: "check_order", args: { orderId: "ORD-105" } },
+      { MCP_CUSTOMER_ID: "CUST-02", MCP_SESSION_ID: "claude-c2" },
+      async (_payload, opts) => {
+        seenCustomer = opts?.callerCustomerId;
+        seenBucket = opts?.rateLimitBucket;
+        return { status: "ALLOWED", reason: "ok", data: null };
+      }
+    );
+    assert.equal(seenCustomer, "CUST-02");
+    assert.equal(seenBucket, "claude-c2");
+  });
+
+  await test("Telegram reject callback answers toast and clears inline buttons", async () => {
+    const calls: Array<{ method: string; body: Record<string, unknown> }> = [];
+    const approvalId = "11111111-1111-4111-8111-111111111111";
+    await handleCallbackQuery(
+      {
+        id: "cb-1",
+        from: { id: 42, username: "ops" },
+        data: `reject:${approvalId}`,
+        message: { chat: { id: 42 }, message_id: 99 },
+      },
+      {
+        allowedUserId: "42",
+        apiFn: async (method, body) => {
+          calls.push({ method, body });
+          return { ok: true };
+        },
+        rejectFn: async (id, actor) => {
+          assert.equal(id, approvalId);
+          assert.equal(actor, "telegram:@ops");
+          return { ok: true, message: "Rejected refund for ORD-105" };
+        },
+      }
+    );
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0]!.method, "answerCallbackQuery");
+    assert.equal(calls[0]!.body.text, "Refund rejected.");
+    assert.equal(calls[1]!.method, "editMessageText");
+    assert.match(String(calls[1]!.body.text), /REJECTED/);
+    assert.deepEqual(calls[1]!.body.reply_markup, { inline_keyboard: [] });
+  });
+
+  await test("Telegram reject callback handles already-decided approvals cleanly", async () => {
+    const calls: Array<{ method: string; body: Record<string, unknown> }> = [];
+    await handleCallbackQuery(
+      {
+        id: "cb-2",
+        from: { id: 42 },
+        data: "reject:22222222-2222-4222-8222-222222222222",
+        message: { chat: { id: 42 }, message_id: 100 },
+      },
+      {
+        allowedUserId: "42",
+        apiFn: async (method, body) => {
+          calls.push({ method, body });
+          return { ok: true };
+        },
+        rejectFn: async () => ({
+          ok: false,
+          message: "Approval already decided or not found",
+        }),
+      }
+    );
+    assert.equal(calls[0]!.method, "answerCallbackQuery");
+    assert.match(String(calls[0]!.body.text), /already decided/i);
+    assert.equal(calls[1]!.method, "editMessageText");
+    assert.match(String(calls[1]!.body.text), /ALREADY DECIDED/);
+  });
+
+  await test("Telegram reject callback still answers alert when DB throws", async () => {
+    const calls: Array<{ method: string; body: Record<string, unknown> }> = [];
+    await handleCallbackQuery(
+      {
+        id: "cb-3",
+        from: { id: 42 },
+        data: "reject:33333333-3333-4333-8333-333333333333",
+        message: { chat: { id: 42 }, message_id: 101 },
+      },
+      {
+        allowedUserId: "42",
+        apiFn: async (method, body) => {
+          calls.push({ method, body });
+          return { ok: true };
+        },
+        rejectFn: async () => {
+          throw new Error("DB connection reset");
+        },
+      }
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.method, "answerCallbackQuery");
+    assert.equal(calls[0]!.body.show_alert, true);
+    assert.match(String(calls[0]!.body.text), /try again/i);
+  });
+
+  await test("Telegram callback blocks unauthorized user and handles quarantined approve", async () => {
+    const calls: Array<{ method: string; body: Record<string, unknown> }> = [];
+    await handleCallbackQuery(
+      {
+        id: "cb-unauth",
+        from: { id: 999 },
+        data: "reject:44444444-4444-4444-8444-444444444444",
+      },
+      {
+        allowedUserId: "42",
+        apiFn: async (method, body) => {
+          calls.push({ method, body });
+          return { ok: true };
+        },
+        rejectFn: async () => {
+          throw new Error("Must never run for unauthorized user");
+        },
+      }
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.body.show_alert, true);
+    assert.match(String(calls[0]!.body.text), /Unauthorized/i);
+
+    const qCalls: Array<{ method: string; body: Record<string, unknown> }> = [];
+    await handleCallbackQuery(
+      {
+        id: "cb-q",
+        from: { id: 42 },
+        data: "approve:55555555-5555-4555-8555-555555555555",
+        message: { chat: { id: 42 }, message_id: 102 },
+      },
+      {
+        allowedUserId: "42",
+        apiFn: async (method, body) => {
+          qCalls.push({ method, body });
+          return { ok: true };
+        },
+        approveFn: async () => ({
+          ok: false,
+          code: "SESSION_QUARANTINED",
+          message: "Originating session quarantined",
+        }),
+      }
+    );
+    assert.equal(qCalls[0]!.body.show_alert, true);
+    assert.match(String(qCalls[1]!.body.text), /SESSION QUARANTINED/);
+  });
+
+  await test("Telegram callback ignores editMessageText failure after answering", async () => {
+    const calls: Array<{ method: string }> = [];
+    await handleCallbackQuery(
+      {
+        id: "cb-edit-fail",
+        from: { id: 42 },
+        data: "reject:66666666-6666-4666-8666-666666666666",
+        message: { chat: { id: 42 }, message_id: 103 },
+      },
+      {
+        allowedUserId: "42",
+        apiFn: async (method) => {
+          calls.push({ method });
+          if (method === "editMessageText") {
+            return { ok: false, description: "Bad Request: message is not modified" };
+          }
+          return { ok: true };
+        },
+        rejectFn: async () => ({ ok: true, message: "Rejected refund for ORD-105" }),
+      }
+    );
+    assert.deepEqual(
+      calls.map((c) => c.method),
+      ["answerCallbackQuery", "editMessageText"]
+    );
   });
 }
 

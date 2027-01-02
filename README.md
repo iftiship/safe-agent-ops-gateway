@@ -83,7 +83,7 @@ flowchart LR
 - **Overspending** — enforces a hard **₹5,000 daily cap** inside the database.
 - **Data leaks (India + UAE)** — scrubs emails, `+91` / `+971` / `05x` / `04` phones, UPI IDs, payment cards *(Luhn checksum)*, Aadhaar *(Verhoeff checksum)*, PAN, Emirates IDs, and API keys.
 - **Prompt injection blast radius** — an LLM can still be tricked into *asking* for something bad, but Fusebox deterministically stops it from running.
-- **Key exposure** — the AI reaches your store data and tools only through the gateway and **never holds database, admin, or Telegram keys**. *(The demo agent holds only `GROQ_API_KEY` + its scoped `AGENT_API_TOKEN`.)*
+- **Key exposure** — the AI agent runtime (`src/agent.ts`) reaches your store data and tools only through the gateway and **never holds `SESSION_ID_SECRET`, database, admin, or Telegram keys**. It holds only `GROQ_API_KEY`, its scoped `AGENT_API_TOKEN`, and a **pre-signed** caller identity (`sessionId`, `customerId`, `signature`). *(In the local CLI demo, the separate `src/run-agent.ts` host wrapper plays the role of your trusted backend that signs the session.)*
 
 ---
 
@@ -106,8 +106,8 @@ A few places this fits right in:
 
 ## Quick Stats
 
-- **75** live end-to-end security & concurrency tests (`npm test`)
-- **40** offline unit, DLP & approval-card tests running on every push via GitHub Actions (`npm run test:unit`)
+- **83** live end-to-end security & concurrency tests (`npm test`)
+- **48** offline unit, DLP & approval-card tests running on every push via GitHub Actions (`npm run test:unit`)
 - **Stack:** TypeScript · Express · Official MCP SDK · Supabase Postgres · Groq · Telegram Bot API · React (Vite)
 
 ---
@@ -167,7 +167,7 @@ npm run agent -- --session=cust-42 --customer=CUST-02 "Where is my order ORD-105
   }
 }
 ```
-*Use the full path so clients that ignore `cwd` (like Claude Desktop) still load `.env` from the project root. Keep `npm run server` running alongside MCP so Telegram button taps are processed. Set `MCP_SESSION_ID` in `.env` for a named MCP session bucket.*
+*Use the full path so clients that ignore `cwd` (like Claude Desktop) still load `.env` from the project root. Keep `npm run server` running alongside MCP so Telegram button taps are processed. **`MCP_CUSTOMER_ID` is required** (e.g. `CUST-02`) — MCP fails closed without it to enforce order ownership. `MCP_SESSION_ID` is optional and defaults to `mcp-<customer-id>`.*
 
 </details>
 
@@ -176,8 +176,8 @@ npm run agent -- --session=cust-42 --customer=CUST-02 "Where is my order ORD-105
 
 ```bash
 npm run typecheck   # Strict TypeScript check
-npm run test:unit   # 40 offline unit, DLP & approval-card tests (runs in GitHub Actions)
-npm test            # 75 full tests (Zod, Policy, DLP, HTTP auth, ownership, hash chain, live Supabase races)
+npm run test:unit   # 48 offline unit, DLP & approval-card tests (runs in GitHub Actions)
+npm test            # 83 full tests (Zod, Policy, DLP, HTTP auth, ownership, hash chain, live Supabase races)
 npm run test:race   # Standalone double-tap & cap-race proof
 ```
 
@@ -205,8 +205,9 @@ safe-agent-ops-gateway/
 │   ├── telegram.ts       # 1-tap Telegram approvals & alerts
 │   ├── server.ts         # Express API, auth & demo simulator
 │   ├── mcp-server.ts     # Official MCP stdio server
-│   ├── agent.ts          # Demo Groq support agent
-│   ├── test-suite.ts     # 75 live + 40 unit tests
+│   ├── agent.ts          # Demo Groq support agent (pre-signed identity only)
+│   ├── run-agent.ts      # Trusted CLI host wrapper (signs demo session)
+│   ├── test-suite.ts     # 83 live + 48 unit tests
 │   └── test-race.ts      # Concurrency proof
 ├── supabase/migrations/  # 001–007 SQL migrations
 └── dashboard/            # React + Vite Realtime dashboard

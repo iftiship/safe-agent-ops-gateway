@@ -8,7 +8,7 @@
     "start": "tsx src/index.ts",
     "server": "tsx src/server.ts",
     "mcp": "tsx src/mcp-server.ts",
-    "agent": "tsx src/agent.ts",
+    "agent": "tsx src/run-agent.ts",
     "test": "tsx src/test-suite.ts",
     "test:unit": "tsx src/test-suite.ts --unit",
     "test:race": "tsx src/test-race.ts",

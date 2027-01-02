@@ -4,7 +4,7 @@ import dotenv from "dotenv";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { handleToolCall } from "./gateway.js";
+import { handleToolCall, type GatewayResponse } from "./gateway.js";
 import { RefundPolicyRefSchema } from "./schemas.js";
 import {
   isTelegramConfigured,
@@ -29,18 +29,34 @@ const server = new McpServer({
   version: "0.3.0",
 });
 
-function gatewayHooks() {
-  return {
-    onApprovalCreated: isTelegramConfigured() ? sendApprovalPrompt : undefined,
-    onKillSwitchTripped: isTelegramConfigured()
-      ? sendKillSwitchAlert
-      : undefined,
-    rateLimitBucket: process.env.MCP_SESSION_ID?.trim() || undefined,
-    callerCustomerId: process.env.MCP_CUSTOMER_ID?.trim() || undefined,
-  };
+const CUSTOMER_ID_REGEX = /^CUST-\d+$/;
+
+export function resolveMcpCallerConfig(env: NodeJS.ProcessEnv = process.env):
+  | { ok: true; callerCustomerId: string; rateLimitBucket: string }
+  | { ok: false; response: GatewayResponse } {
+  const customerId = env.MCP_CUSTOMER_ID?.trim() ?? "";
+  if (!CUSTOMER_ID_REGEX.test(customerId)) {
+    return {
+      ok: false,
+      response: {
+        status: "BLOCKED",
+        reason:
+          "MCP_CUSTOMER_ID is required (e.g. CUST-02) to enforce order ownership — call rejected (fail-closed).",
+        killSwitchTripped: false,
+      },
+    };
+  }
+
+  const configuredSession = env.MCP_SESSION_ID?.trim() ?? "";
+  const rateLimitBucket =
+    configuredSession && configuredSession !== "default"
+      ? configuredSession
+      : `mcp-${customerId.toLowerCase()}`;
+
+  return { ok: true, callerCustomerId: customerId, rateLimitBucket };
 }
 
-function toMcpResponse(result: Awaited<ReturnType<typeof handleToolCall>>) {
+function toMcpResponse(result: GatewayResponse) {
   const isError =
     result.status === "BLOCKED" ||
     result.status === "CONFLICT" ||
@@ -56,19 +72,35 @@ function toMcpResponse(result: Awaited<ReturnType<typeof handleToolCall>>) {
   };
 }
 
+export async function runMcpGatewayCall(
+  payload: unknown,
+  env: NodeJS.ProcessEnv = process.env,
+  callFn: typeof handleToolCall = handleToolCall
+) {
+  const caller = resolveMcpCallerConfig(env);
+  if (!caller.ok) {
+    return toMcpResponse(caller.response);
+  }
+
+  const result = await callFn(payload, {
+    onApprovalCreated: isTelegramConfigured() ? sendApprovalPrompt : undefined,
+    onKillSwitchTripped: isTelegramConfigured()
+      ? sendKillSwitchAlert
+      : undefined,
+    rateLimitBucket: caller.rateLimitBucket,
+    callerCustomerId: caller.callerCustomerId,
+  });
+  return toMcpResponse(result);
+}
+
 server.tool(
   "check_order",
   "Safely look up a sneaker order status. Customer PII is automatically scrubbed before returning.",
   {
     orderId: z.string().regex(/^ORD-\d+$/).describe("Order ID like ORD-104"),
   },
-  async ({ orderId }) => {
-    const result = await handleToolCall(
-      { tool: "check_order", args: { orderId } },
-      gatewayHooks()
-    );
-    return toMcpResponse(result);
-  }
+  async ({ orderId }) =>
+    runMcpGatewayCall({ tool: "check_order", args: { orderId } })
 );
 
 server.tool(
@@ -80,16 +112,11 @@ server.tool(
     reason: z.string().min(5).max(200).describe("Short reason for refund"),
     policyRef: RefundPolicyRefSchema.describe("Verified refund policy code"),
   },
-  async ({ orderId, amount, reason, policyRef }) => {
-    const result = await handleToolCall(
-      {
-        tool: "refund_order",
-        args: { orderId, amount, reason, policyRef },
-      },
-      gatewayHooks()
-    );
-    return toMcpResponse(result);
-  }
+  async ({ orderId, amount, reason, policyRef }) =>
+    runMcpGatewayCall({
+      tool: "refund_order",
+      args: { orderId, amount, reason, policyRef },
+    })
 );
 
 server.tool(
@@ -101,14 +128,13 @@ server.tool(
       .regex(/^CUST-\d+$/)
       .describe("Customer ID like CUST-01"),
   },
-  async ({ customerId }) => {
-    const result = await handleToolCall(
-      { tool: "delete_customer", args: { customerId } },
-      gatewayHooks()
-    );
-    return toMcpResponse(result);
-  }
+  async ({ customerId }) =>
+    runMcpGatewayCall({ tool: "delete_customer", args: { customerId } })
 );
+
+const isMainModule =
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]!) === path.resolve(fileURLToPath(import.meta.url));
 
 async function main(): Promise<void> {
   const transport = new StdioServerTransport();
@@ -116,10 +142,12 @@ async function main(): Promise<void> {
   console.error("Safe Agent Ops Gateway MCP server running on stdio.");
 }
 
-main().catch((err: unknown) => {
-  console.error(
-    "MCP SERVER FATAL:",
-    err instanceof Error ? err.message : String(err)
-  );
-  process.exit(1);
-});
+if (isMainModule) {
+  main().catch((err: unknown) => {
+    console.error(
+      "MCP SERVER FATAL:",
+      err instanceof Error ? err.message : String(err)
+    );
+    process.exit(1);
+  });
+}
