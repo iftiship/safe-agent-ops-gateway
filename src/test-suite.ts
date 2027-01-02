@@ -19,10 +19,19 @@ import {
   resetKillSwitch,
   tripKillSwitch,
 } from "./policy.js";
-import { redactString, redactValue } from "./redact.js";
+import { isValidLuhn, redactString, redactValue } from "./redact.js";
 import { ToolCallSchema } from "./schemas.js";
-import { app, verifySignedSessionId } from "./server.js";
-import { formatApprovalCardText } from "./telegram.js";
+import {
+  app,
+  AUDIT_VERIFY_CACHE_TTL_MS,
+  createCachedVerifier,
+  verifySignedSessionId,
+} from "./server.js";
+import {
+  DEFAULT_TELEGRAM_TIMEOUT_MS,
+  formatApprovalCardText,
+  TELEGRAM_POLL_TIMEOUT_MS,
+} from "./telegram.js";
 
 let passed = 0;
 let failed = 0;
@@ -423,6 +432,93 @@ async function runUnitTests(): Promise<void> {
     assert.equal(text.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), true);
     assert.equal(text.includes("ORD-104"), true);
     assert.equal(text.includes("₹1,200"), true);
+  });
+
+  console.log("\n[3C] Luhn Card Redaction & Hardening Guards");
+
+  await test("validates payment card checksums with isValidLuhn and rejects degenerate/bad inputs", () => {
+    assert.equal(isValidLuhn("4111111111111111"), true); // Visa test
+    assert.equal(isValidLuhn("4532015112830366"), true); // Visa
+    assert.equal(isValidLuhn("5500000000000004"), true); // Mastercard
+    assert.equal(isValidLuhn("378282246310005"), true); // 15-digit Amex
+    assert.equal(isValidLuhn("6011111111111117"), true); // Discover
+    assert.equal(isValidLuhn("4111111111111112"), false); // bad check digit
+    assert.equal(isValidLuhn("0000000000000000"), false); // repeated digits
+    assert.equal(isValidLuhn("1111111111111111"), false); // repeated digits
+    assert.equal(isValidLuhn("411111111111"), false); // too short (12)
+    assert.equal(isValidLuhn("41111111111111111111"), false); // too long (20)
+    assert.equal(isValidLuhn("4111-1111-1111-1111"), false); // raw separators
+  });
+
+  await test("masks Luhn-valid cards (spaced, dashed, contiguous, Amex) without touching IDs or phones", () => {
+    assert.equal(redactString("Card 4111 1111 1111 1111."), "Card [REDACTED_CARD].");
+    assert.equal(redactString("Visa: 4532-0151-1283-0366"), "Visa: [REDACTED_CARD]");
+    assert.equal(redactString("Pay 5500000000000004 now"), "Pay [REDACTED_CARD] now");
+    assert.equal(redactString("Amex 3782 822463 10005"), "Amex [REDACTED_CARD]");
+    assert.equal(redactString("Discover 6011 1111 1111 1117"), "Discover [REDACTED_CARD]");
+    assert.equal(redactString("Fake 1234 5678 1234 5678"), "Fake 1234 5678 1234 5678");
+    assert.equal(redactString("BadLuhn 4111 1111 1111 1112"), "BadLuhn 4111 1111 1111 1112");
+    assert.equal(redactString("Tracking: 4532 0151 1283 0366"), "Tracking: 4532 0151 1283 0366");
+    assert.equal(redactString("AWB 4111-1111-1111-1111"), "AWB 4111-1111-1111-1111");
+    assert.equal(redactString("Order ID 4111111111111111"), "Order ID 4111111111111111");
+    assert.equal(redactString("Ref #5500000000000004"), "Ref #5500000000000004");
+    assert.equal(redactString("UTR: 4532015112830366"), "UTR: 4532015112830366");
+    assert.equal(redactString("ID 45320151128303669999"), "ID 45320151128303669999");
+    assert.equal(redactString("411111\n1111111111"), "411111\n1111111111");
+    assert.equal(
+      redactString("EID 784-1990-1234567-1 & +91 98765 43210 & Card 4111 1111 1111 1111"),
+      "EID [REDACTED_EMIRATES_ID] & [REDACTED_PHONE] & Card [REDACTED_CARD]"
+    );
+    const nested = redactValue({ notes: ["charged 4532 0151 1283 0366", "ORD-105"] });
+    assert.equal(nested.notes[0], "charged [REDACTED_CARD]");
+    assert.equal(nested.notes[1], "ORD-105");
+  });
+
+  await test("caches /api/audit/verify within TTL, dedupes concurrent calls, and never caches errors", async () => {
+    let clock = 1_000;
+    let calls = 0;
+    let shouldFail = false;
+    const cached = createCachedVerifier(
+      async () => {
+        calls++;
+        await sleep(15);
+        if (shouldFail) throw new Error("db timeout");
+        return { seq: calls };
+      },
+      5_000,
+      () => clock
+    );
+
+    // 10 concurrent misses -> single DB call
+    const burst = await Promise.all(Array.from({ length: 10 }, () => cached()));
+    assert.equal(calls, 1);
+    assert.equal(burst.every((r) => r.seq === 1), true);
+
+    // Cache hit within TTL
+    clock += 4_999;
+    assert.equal((await cached()).seq, 1);
+    assert.equal(calls, 1);
+
+    // Expired -> fails, MUST NOT cache failure
+    clock += 10;
+    shouldFail = true;
+    await assert.rejects(() => cached(), /db timeout/);
+    assert.equal(calls, 2);
+
+    // Immediate retry recovers cleanly
+    shouldFail = false;
+    assert.equal((await cached()).seq, 3);
+    assert.equal(calls, 3);
+
+    // Still cached after recovery
+    assert.equal((await cached()).seq, 3);
+    assert.equal(calls, 3);
+  });
+
+  await test("sets safe Telegram API timeouts (fail-fast sends, >20s long-poll)", () => {
+    assert.equal(AUDIT_VERIFY_CACHE_TTL_MS, 5_000);
+    assert.equal(DEFAULT_TELEGRAM_TIMEOUT_MS > 0 && DEFAULT_TELEGRAM_TIMEOUT_MS <= 10_000, true);
+    assert.equal(TELEGRAM_POLL_TIMEOUT_MS > 20_000 && TELEGRAM_POLL_TIMEOUT_MS <= 45_000, true);
   });
 }
 
