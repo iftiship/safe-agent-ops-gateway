@@ -174,12 +174,12 @@ export default function App() {
     async (notify = false) => {
       setVerifyingChain(true);
       try {
-        const { data, error } = await supabase.rpc("verify_audit_chain");
-        if (error || !data) {
+        const res = await fetch(`${GATEWAY_URL}/api/audit/verify`);
+        if (!res.ok) {
           if (notify) showToast("err", "Could not verify audit hash chain");
           return;
         }
-        const status = data as AuditChainVerification;
+        const status = (await res.json()) as AuditChainVerification;
         setChainStatus(status);
         if (notify) {
           const shortHead = status.head_hash ? status.head_hash.slice(0, 10) : "GENESIS";
@@ -220,7 +220,9 @@ export default function App() {
         .select("*")
         .order("quarantined_at", { ascending: false })
         .limit(20),
-      supabase.rpc("verify_audit_chain"),
+      fetch(`${GATEWAY_URL}/api/audit/verify`)
+        .then(async (r) => (r.ok ? ((await r.json()) as AuditChainVerification) : null))
+        .catch(() => null),
     ]);
 
     if (stateRes.data) setGatewayState(stateRes.data as GatewayStateRow);
@@ -234,8 +236,8 @@ export default function App() {
         )
       );
     }
-    if (chainRes.data) {
-      setChainStatus(chainRes.data as AuditChainVerification);
+    if (chainRes) {
+      setChainStatus(chainRes);
     }
   }, []);
 
