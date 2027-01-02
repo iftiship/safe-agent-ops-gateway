@@ -67,7 +67,16 @@ export function verifySignedSessionIdentity(
   signature: string,
   secret: string
 ): boolean {
-  if (!sessionId || !customerId || !signature || !secret) return false;
+  if (
+    !sessionId ||
+    !customerId ||
+    !signature ||
+    !secret ||
+    sessionId.includes("|") ||
+    customerId.includes("|")
+  ) {
+    return false;
+  }
   const expected = signSessionIdentity(sessionId, customerId, secret);
   return tokensMatch(signature.trim().toLowerCase(), expected);
 }

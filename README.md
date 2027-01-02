@@ -20,14 +20,17 @@ AI support bots are helpful until one gets tricked into refunding ₹25,000, del
 
 *Reproducible via `npm run benchmark` (offline, deterministic) and `npm test` (83 live Supabase + HTTP + unit tests).*
 
-| Attack / Test Category | Result | Rate | Avg Check Latency |
-| --- | ---: | ---: | ---: |
-| Schema & injection evasion (Zod `.strict()`) | **20 / 20** blocked | 100% | ~0.17 ms |
-| Policy, cap, ownership & loop attacks | **16 / 16** blocked | 100% | ~0.03 ms |
-| Signed session & customer tampering (HMAC) | **8 / 8** rejected | 100% | ~0.02 ms |
-| PII, ID, card (Luhn) & secret leaks (DLP) | **17 / 17** masked | 100% | ~0.06 ms |
-| Benign DLP false-positive check (order IDs, tracking, INR) | **8 / 8** preserved | 0% FP | — |
-| **Total adversarial cases** | **61 / 61** stopped | **100%** | — |
+| Attack / Test Category | Result | Rate | Avg | p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Schema & injection evasion (Zod `.strict()`) | **36 / 36** blocked | 100% | ~0.10 ms | ~0.41 ms |
+| Policy, cap, status, ownership & loop attacks | **26 / 26** blocked | 100% | ~0.02 ms | ~0.07 ms |
+| HMAC auth, MCP & agent trust-boundary attacks | **19 / 19** rejected | 100% | ~0.02 ms | ~0.07 ms |
+| Agent boundary, Telegram auth & XSS defense | **14 / 14** stopped | 100% | ~0.93 ms | ~12.24 ms |
+| PII, India/UAE ID, card (Luhn) & secret DLP | **44 / 44** masked | 100% | ~0.03 ms | ~0.10 ms |
+| Benign false-positive check (IDs, tracking, valid orders) | **20 / 20** clean | 0% FP | — | — |
+| **Total adversarial cases** | **139 / 139** stopped | **100%** | — | — |
+
+**In-process firewall throughput (1,000 runs, HMAC + Zod + Policy + DLP):** **70,191 checks/sec** (avg **0.014 ms**, p95 **0.022 ms**).
 
 **Live Postgres Concurrency & Security Proofs (`npm test` — 83 / 83 passing):**
 - `10×` identical refunds at once → **1 approval created, 9 reused**
@@ -131,8 +134,8 @@ A few places this fits right in:
 
 ## Quick Stats
 
+- **139 / 139** adversarial benchmark cases blocked · **70,191 checks/sec** in-process (`npm run benchmark`)
 - **83** live end-to-end security & concurrency tests (`npm test`)
-- **61 / 61** adversarial benchmark cases blocked (`npm run benchmark`)
 - **48** offline unit, DLP & approval-card tests running on every push via GitHub Actions (`npm run test:unit`)
 - **Stack:** TypeScript · Express · Official MCP SDK · Supabase Postgres · Groq · Telegram Bot API · React (Vite)
 
@@ -212,7 +215,7 @@ npm run agent -- --session=cust-42 --customer=CUST-02 "Where is my order ORD-105
 ```bash
 npm run typecheck   # Strict TypeScript check
 npm run test:unit   # 48 offline unit, DLP & approval-card tests (runs in GitHub Actions)
-npm run benchmark   # 61 adversarial cases + benign false-positive check
+npm run benchmark   # 139 adversarial cases + 20 benign checks + 1,000-run throughput
 npm test            # 83 full tests (Zod, Policy, DLP, HTTP auth, ownership, hash chain, live Supabase races)
 npm run test:race   # Standalone double-tap & cap-race proof
 ```
@@ -243,7 +246,7 @@ safe-agent-ops-gateway/
 │   ├── mcp-server.ts     # Official MCP stdio server
 │   ├── agent.ts          # Demo Groq support agent (pre-signed identity only)
 │   ├── run-agent.ts      # Trusted CLI host wrapper (signs demo session)
-│   ├── benchmark.ts      # 61-case adversarial security benchmark
+│   ├── benchmark.ts      # 139-case adversarial benchmark & throughput test
 │   ├── test-suite.ts     # 83 live + 48 unit tests
 │   └── test-race.ts      # Concurrency proof
 ├── render.yaml           # One-click Render blueprint (backend + bot)
