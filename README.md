@@ -18,56 +18,9 @@ AI support bots are helpful until one gets tricked into refunding ₹25,000, del
 
 ## How It Works (in 10 seconds)
 
-```mermaid
-flowchart LR
-    AI["🤖 AI Agent<br/>Groq · Claude · Cursor"]
-
-    subgraph FB["⚡ Fusebox Gateway"]
-        direction LR
-        S1["1. Form Check<br/>Zod .strict()"] --> S2["2. Speed & Lock<br/>Sliding Window"] --> S3["3. Rulebook<br/>Order & Cap"]
-    end
-
-    OK["✅ Allowed<br/>Read DB<br/>Mask private info"]
-    TG["⏸️ Telegram Approval<br/>1-Tap · DB Math · 2-Min Timer"]
-    BR["🛑 Blocked<br/>Rejected · attacks pause<br/>session 15m or Main Switch"]
-
-    DB[("🗄️ Supabase Postgres<br/>Atomic ₹5,000 cap &<br/>Hash-Chained Log")]
-    UI["📊 Ops Dashboard<br/>Approvals, Feed & Chain Verified"]
-
-    AI -->|"Request + Session ID"| S1
-    S3 -->|"Safe lookup"| OK
-    S3 -->|"Valid refund"| TG
-    S3 -->|"Bad request / attack"| BR
-
-    OK -->|"Read · log"| DB
-    TG -->|"Approve / Reject / Expire"| DB
-    BR -->|"Logged"| DB
-    DB -.->|"Realtime"| UI
-
-    style FB fill:#111116,stroke:#ff5a1f,stroke-width:1.8px,stroke-dasharray:6 4,color:#fb923c
-    classDef agent fill:#18181b,stroke:#94a3b8,stroke-width:1.8px,color:#f8fafc
-    classDef gate fill:#2a160e,stroke:#ff6b35,stroke-width:1.8px,color:#ffedd5
-    classDef allow fill:#052e22,stroke:#10b981,stroke-width:2px,color:#d1fae5
-    classDef pause fill:#2d1f05,stroke:#f59e0b,stroke-width:2px,color:#fef3c7
-    classDef block fill:#320f14,stroke:#ef4444,stroke-width:2px,color:#fee2e2
-    classDef db fill:#0b233a,stroke:#38bdf8,stroke-width:2px,color:#e0f2fe
-    classDef ui fill:#1f1636,stroke:#a78bfa,stroke-width:2px,color:#ede9fe
-
-    class AI agent
-    class S1,S2,S3 gate
-    class OK allow
-    class TG pause
-    class BR block
-    class DB db
-    class UI ui
-
-    linkStyle 0,1 stroke:#ff6b35,stroke-width:2px
-    linkStyle 2 stroke:#94a3b8,stroke-width:2px
-    linkStyle 3,6 stroke:#10b981,stroke-width:2px
-    linkStyle 4,7 stroke:#f59e0b,stroke-width:2px
-    linkStyle 5,8 stroke:#ef4444,stroke-width:2px
-    linkStyle 9 stroke:#a78bfa,stroke-width:2px,stroke-dasharray:5 4
-```
+<p align="center">
+  <img src="docs/architecture.svg" alt="Fusebox architecture diagram: AI Agent sends requests through the Fusebox Gateway (Form Check, Speed and Lock, Rulebook) into Allowed, Telegram Approval, or Blocked paths, backed by Supabase Postgres and a realtime Ops Dashboard." width="100%" />
+</p>
 
 1. **The AI asks Fusebox** instead of touching your database directly.
 2. **Safe requests go through** — emails, phone numbers, UPI IDs, Aadhaar, PAN, Emirates IDs, and secret keys are masked first.
