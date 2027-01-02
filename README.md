@@ -18,15 +18,6 @@ AI support bots are helpful until one gets tricked into refunding ₹25,000, del
 
 ## How It Works (in 10 seconds)
 
-<p align="center">
-  <a href="docs/architecture.svg" title="Open full-size vector diagram">
-    <img src="docs/architecture.svg" alt="Fusebox architecture diagram: AI Agent sends requests through the Fusebox Gateway (Form Check, Speed and Lock, Rulebook) into Allowed, Telegram Approval, or Blocked paths, backed by Supabase Postgres and a realtime Ops Dashboard." width="100%" />
-  </a>
-</p>
-
-<details>
-<summary><sub>🔍 Open interactive pan &amp; zoom diagram (Mermaid)</sub></summary>
-
 ```mermaid
 flowchart LR
     AI["🤖 AI Agent<br/>Groq · Claude · Cursor"]
@@ -77,8 +68,6 @@ flowchart LR
     linkStyle 5,8 stroke:#ef4444,stroke-width:2px
     linkStyle 9 stroke:#a78bfa,stroke-width:2px,stroke-dasharray:5 4
 ```
-
-</details>
 
 1. **The AI asks Fusebox** instead of touching your database directly.
 2. **Safe requests go through** — emails, phone numbers, UPI IDs, Aadhaar, PAN, Emirates IDs, and secret keys are masked first.
