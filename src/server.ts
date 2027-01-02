@@ -175,12 +175,49 @@ app.get(
   }
 );
 
-// 2B. Verify tamper-evident SHA-256 hash chain over audit_logs
+export const AUDIT_VERIFY_CACHE_TTL_MS = 5_000;
+
+/**
+ * Small TTL + single-flight cache so repeated hits to /api/audit/verify
+ * never hammer Postgres with concurrent full-table hash scans.
+ * Errors are never cached so recovery is immediate.
+ */
+export function createCachedVerifier<T>(
+  loader: () => Promise<T>,
+  ttlMs: number = AUDIT_VERIFY_CACHE_TTL_MS,
+  now: () => number = () => Date.now()
+): () => Promise<T> {
+  let cached: { value: T; expiresAt: number } | null = null;
+  let inFlight: Promise<T> | null = null;
+
+  return async () => {
+    const current = now();
+    if (cached && current < cached.expiresAt) {
+      return cached.value;
+    }
+    if (inFlight) {
+      return inFlight;
+    }
+    inFlight = loader()
+      .then((value) => {
+        cached = { value, expiresAt: now() + ttlMs };
+        return value;
+      })
+      .finally(() => {
+        inFlight = null;
+      });
+    return inFlight;
+  };
+}
+
+const getCachedAuditVerification = createCachedVerifier(verifyAuditChainInDb);
+
+// 2B. Verify tamper-evident SHA-256 hash chain over audit_logs (cached 5s)
 app.get(
   "/api/audit/verify",
   async (_req: Request, res: Response, next: NextFunction) => {
     try {
-      const result = await verifyAuditChainInDb();
+      const result = await getCachedAuditVerification();
       res.json(result);
     } catch (err) {
       next(err);

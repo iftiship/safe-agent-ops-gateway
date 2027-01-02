@@ -36,15 +36,20 @@ function escapeHtml(text: string): string {
     .replace(/>/g, "&gt;");
 }
 
+export const DEFAULT_TELEGRAM_TIMEOUT_MS = 8_000;
+export const TELEGRAM_POLL_TIMEOUT_MS = 30_000;
+
 async function telegramApi<T = unknown>(
   method: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  timeoutMs: number = DEFAULT_TELEGRAM_TIMEOUT_MS
 ): Promise<{ ok: boolean; result?: T; description?: string }> {
   const { token } = getTelegramConfig();
   const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   return (await res.json()) as {
     ok: boolean;
@@ -248,11 +253,15 @@ export function startTelegramPolling(): () => void {
   async function loop(): Promise<void> {
     while (!stopped) {
       try {
-        const res = await telegramApi<TelegramUpdate[]>("getUpdates", {
-          offset,
-          timeout: 20,
-          allowed_updates: ["callback_query"],
-        });
+        const res = await telegramApi<TelegramUpdate[]>(
+          "getUpdates",
+          {
+            offset,
+            timeout: 20,
+            allowed_updates: ["callback_query"],
+          },
+          TELEGRAM_POLL_TIMEOUT_MS
+        );
 
         if (res.ok && Array.isArray(res.result)) {
           for (const update of res.result) {

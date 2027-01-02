@@ -240,10 +240,12 @@ export async function unblockSessionInDb(bucket: string): Promise<void> {
 
   if (error) throw error;
 
-  await supabase
+  const { error: rlError } = await supabase
     .from("rate_limit_events")
     .delete()
     .eq("bucket", bucket);
+
+  if (rlError) throw rlError;
 
   await logAuditEventInDb({
     tool: "system",

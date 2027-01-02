@@ -13,7 +13,8 @@ const SECRET_PATTERNS: RegExp[] = [
 ];
 
 // Matches 10-digit Indian phone numbers (with optional +91 / separators including dots)
-const PHONE_REGEX = /(?:\+91[\s.-]?)?[6-9]\d{4}[\s.-]?\d{5}\b/g;
+// Negative lookbehind prevents slicing the trailing 10 digits of longer IDs.
+const PHONE_REGEX = /(?<![+\d])(?:\+91[\s.-]?)?[6-9]\d{4}[\s.-]?\d{5}\b/g;
 
 // Matches UAE phone numbers in international formats:
 // +971 50 123 4567, 00971501234567, 971501234567, +971 (0)50 123 4567, +971 4 123 4567, +971.50.123.4567
@@ -38,8 +39,12 @@ const EMIRATES_ID_REGEX = /\b784[\s-]?\d{4}[\s-]?\d{7}[\s-]?\d\b/g;
 // Candidate 12-digit Indian Aadhaar numbers (starting with 2-9, grouped 4-4-4 or contiguous)
 const AADHAAR_CANDIDATE_REGEX = /(?<![+\d])\b[2-9]\d{3}[\s-]?\d{4}[\s-]?\d{4}\b(?!\d)/g;
 
+// Candidate 13-19 digit payment card numbers (Visa, Mastercard, Amex, RuPay, Discover, etc.)
+// Uses [ -]? (not \s) so separate numbers across newlines are never merged.
+const CARD_CANDIDATE_REGEX = /(?<![+\d])\b\d(?:[ -]?\d){12,18}\b(?!\d)/g;
+
 const AADHAAR_LABEL_REGEX = /\b(?:aadhaar|aadhar|uidai|uid)\b[\s:#=-]*$/i;
-const NON_AADHAAR_LABEL_REGEX =
+const NON_ID_LABEL_REGEX =
   /\b(?:tracking|track|awb|waybill|courier|shipment|parcel|docket|consignment|order|ord|invoice|inv|ref|reference|pkg|package|utr|rrn|txn|txnid|lr|cn)(?:\s+(?:no|num|number|id|code))?[\s:#=-]*$/i;
 
 // Standard UIDAI Verhoeff checksum tables (eliminates ~90% of random 12-digit false positives)
@@ -77,13 +82,50 @@ export function isValidVerhoeff(digits: string): boolean {
   return c === 0;
 }
 
+/**
+ * Standard Luhn mod-10 checksum for 13-19 digit payment card numbers.
+ * Rejects repeated-digit placeholders (e.g. 0000000000000000).
+ */
+export function isValidLuhn(digits: string): boolean {
+  if (!/^\d{13,19}$/.test(digits) || /^(\d)\1+$/.test(digits)) return false;
+  let sum = 0;
+  let doubleDigit = false;
+  for (let i = digits.length - 1; i >= 0; i--) {
+    let d = Number(digits[i]);
+    if (doubleDigit) {
+      d *= 2;
+      if (d > 9) d -= 9;
+    }
+    sum += d;
+    doubleDigit = !doubleDigit;
+  }
+  return sum % 10 === 0;
+}
+
+function redactCardNumbers(input: string): string {
+  return input.replace(CARD_CANDIDATE_REGEX, (match, offset: number) => {
+    const before = input.slice(Math.max(0, offset - 28), offset);
+    if (NON_ID_LABEL_REGEX.test(before)) {
+      return match;
+    }
+    const digits = match.replace(/[ -]/g, "");
+    return isValidLuhn(digits) ? "[REDACTED_CARD]" : match;
+  });
+}
+
 function redactAadhaar(input: string): string {
   return input.replace(AADHAAR_CANDIDATE_REGEX, (match, offset: number) => {
     const before = input.slice(Math.max(0, offset - 28), offset);
     if (AADHAAR_LABEL_REGEX.test(before)) {
       return "[REDACTED_AADHAAR]";
     }
-    if (NON_AADHAAR_LABEL_REGEX.test(before)) {
+    if (NON_ID_LABEL_REGEX.test(before)) {
+      return match;
+    }
+    // Skip 12-digit slices inside longer grouped numbers (e.g. non-Luhn 16-digit IDs/cards)
+    const before2 = input.slice(Math.max(0, offset - 2), offset);
+    const after2 = input.slice(offset + match.length, offset + match.length + 2);
+    if (/\d[ -]$/.test(before2) || /^[ -]\d/.test(after2)) {
       return match;
     }
     const digits = match.replace(/[\s-]/g, "");
@@ -103,6 +145,7 @@ export function redactString(input: string): string {
   out = out.replace(EMIRATES_ID_REGEX, "[REDACTED_EMIRATES_ID]");
   out = out.replace(UAE_INTL_PHONE_REGEX, "[REDACTED_PHONE]");
   out = out.replace(UAE_LOCAL_PHONE_REGEX, "[REDACTED_PHONE]");
+  out = redactCardNumbers(out);
   out = redactAadhaar(out);
   out = out.replace(PAN_REGEX, "[REDACTED_PAN]");
   out = out.replace(PHONE_REGEX, "[REDACTED_PHONE]");

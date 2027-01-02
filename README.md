@@ -81,7 +81,7 @@ flowchart LR
 
 - **Rogue or double refunds** — verifies the order exists, checks the reason fits the order's status (`PENDING`, `SHIPPED`, or `DELIVERED`), and prevents duplicate clicks with Postgres locks.
 - **Overspending** — enforces a hard **₹5,000 daily cap** inside the database.
-- **Data leaks (India + UAE)** — scrubs emails, `+91` / `+971` / `05x` / `04` phones, UPI IDs, Aadhaar *(Verhoeff checksum)*, PAN, Emirates IDs, and API keys.
+- **Data leaks (India + UAE)** — scrubs emails, `+91` / `+971` / `05x` / `04` phones, UPI IDs, payment cards *(Luhn checksum)*, Aadhaar *(Verhoeff checksum)*, PAN, Emirates IDs, and API keys.
 - **Prompt injection blast radius** — an LLM can still be tricked into *asking* for something bad, but Fusebox deterministically stops it from running.
 - **Key exposure** — the AI reaches your store data and tools only through the gateway and **never holds database, admin, or Telegram keys**. *(The demo agent holds only `GROQ_API_KEY` + its scoped `AGENT_API_TOKEN`.)*
 
@@ -106,8 +106,8 @@ A few places this fits right in:
 
 ## Quick Stats
 
-- **64** live end-to-end security & concurrency tests (`npm test`)
-- **34** offline unit, DLP & approval-card tests running on every push via GitHub Actions (`npm run test:unit`)
+- **68** live end-to-end security & concurrency tests (`npm test`)
+- **38** offline unit, DLP & approval-card tests running on every push via GitHub Actions (`npm run test:unit`)
 - **Stack:** TypeScript · Express · Official MCP SDK · Supabase Postgres · Groq · Telegram Bot API · React (Vite)
 
 ---
@@ -175,8 +175,8 @@ npm run agent -- --session=cust-42 "Where is my order ORD-105?"
 
 ```bash
 npm run typecheck   # Strict TypeScript check
-npm run test:unit   # 34 offline unit, DLP & approval-card tests (runs in GitHub Actions)
-npm test            # 64 full tests (Zod, Policy, DLP, HTTP auth, hash chain, live Supabase races)
+npm run test:unit   # 38 offline unit, DLP & approval-card tests (runs in GitHub Actions)
+npm test            # 68 full tests (Zod, Policy, DLP, HTTP auth, hash chain, live Supabase races)
 npm run test:race   # Standalone double-tap & cap-race proof
 ```
 
@@ -205,7 +205,7 @@ safe-agent-ops-gateway/
 │   ├── server.ts         # Express API, auth & demo simulator
 │   ├── mcp-server.ts     # Official MCP stdio server
 │   ├── agent.ts          # Demo Groq support agent
-│   ├── test-suite.ts     # 64 live + 34 unit tests
+│   ├── test-suite.ts     # 68 live + 38 unit tests
 │   └── test-race.ts      # Concurrency proof
 ├── supabase/migrations/  # 001–006 SQL migrations
 └── dashboard/            # React + Vite Realtime dashboard

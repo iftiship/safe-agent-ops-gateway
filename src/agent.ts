@@ -8,6 +8,8 @@ import { pathToFileURL } from "node:url";
 
 const GATEWAY_URL = process.env.GATEWAY_URL ?? "http://localhost:3000";
 const MAX_AGENT_STEPS = 4;
+const GROQ_TIMEOUT_MS = 25_000;
+const GATEWAY_TIMEOUT_MS = 15_000;
 
 const SYSTEM_PROMPT = [
   "You are a helpful sneaker store customer support agent.",
@@ -143,6 +145,7 @@ async function callGroq(messages: ChatMessage[]): Promise<ChatMessage> {
       tool_choice: "auto",
       temperature: 0.2,
     }),
+    signal: AbortSignal.timeout(GROQ_TIMEOUT_MS),
   });
 
   if (!res.ok) {
@@ -190,6 +193,7 @@ async function callGatewayTool(
     method: "POST",
     headers,
     body: JSON.stringify({ tool, args }),
+    signal: AbortSignal.timeout(GATEWAY_TIMEOUT_MS),
   });
 
   const body = await res.json();
