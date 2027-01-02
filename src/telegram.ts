@@ -130,14 +130,24 @@ export async function sendApprovalPrompt(
   await setApprovalTelegramMessageId(req.id, res.result.message_id);
 }
 
+export interface AlertDeps {
+  allowedUserId?: string;
+  apiFn?: typeof telegramApi;
+}
+
 /**
  * Sends an instant security alert when an attack trips the kill-switch.
+ * Throws if Telegram rejects the message so callers log the real failure.
  */
-export async function sendKillSwitchAlert(reason: string): Promise<void> {
-  if (!isTelegramConfigured()) return;
-  const { allowedUserId } = getTelegramConfig();
+export async function sendKillSwitchAlert(
+  reason: string,
+  deps: AlertDeps = {}
+): Promise<void> {
+  if (!deps.apiFn && !isTelegramConfigured()) return;
+  const allowedUserId = deps.allowedUserId ?? getTelegramConfig().allowedUserId;
+  const apiFn = deps.apiFn ?? telegramApi;
 
-  await telegramApi("sendMessage", {
+  const res = await apiFn("sendMessage", {
     chat_id: allowedUserId,
     parse_mode: "HTML",
     text: [
@@ -148,6 +158,12 @@ export async function sendKillSwitchAlert(reason: string): Promise<void> {
       "🔒 Blocked safely until you unblock or reset it.",
     ].join("\n"),
   });
+
+  if (!res.ok) {
+    throw new Error(
+      `Failed to send Telegram alert: ${res.description ?? "unknown error"}`
+    );
+  }
 }
 
 export interface TelegramCallbackQuery {

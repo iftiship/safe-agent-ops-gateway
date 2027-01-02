@@ -208,10 +208,13 @@ export async function handleToolCall(
       tripKillSwitch: tripped,
     });
 
+    const newlyTrippedOrQuarantined = (tripped || quarantined) && rateCheck.count > 0;
+    const alertKey = `${bucket}:${tripped ? "mainswitch" : "quarantine"}`;
+
     if (
-      (tripped || quarantined) &&
+      newlyTrippedOrQuarantined &&
       options.onKillSwitchTripped &&
-      shouldSendBreakerAlert(`${bucket}:${reason}`)
+      shouldSendBreakerAlert(alertKey)
     ) {
       try {
         await options.onKillSwitchTripped(reason);
@@ -464,10 +467,12 @@ export async function handleToolCall(
     tripKillSwitch: shouldTripMainSwitch,
   });
 
+  const alertKey = `${bucket}:${shouldTripMainSwitch ? "mainswitch" : "quarantine"}`;
+
   if (
     (shouldTripMainSwitch || shouldQuarantineSession) &&
     options.onKillSwitchTripped &&
-    shouldSendBreakerAlert(`${bucket}:${loggedReason}`)
+    shouldSendBreakerAlert(alertKey)
   ) {
     try {
       await options.onKillSwitchTripped(loggedReason);

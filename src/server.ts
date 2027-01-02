@@ -121,6 +121,12 @@ function extractVerifiedCallerIdentity(
   return { sessionId, customerId };
 }
 
+function isTelegramAlertsActive(): boolean {
+  return (
+    isTelegramConfigured() && process.env.DISABLE_TELEGRAM_ALERTS !== "true"
+  );
+}
+
 function gatewayHooks(
   req?: Request,
   verifiedIdentity?: { sessionId: string; customerId: string }
@@ -131,11 +137,11 @@ function gatewayHooks(
       ? sanitizeBucket(req.header("x-session-id") ?? req.header("x-actor-id"))
       : "default";
 
+  const alertsActive = isTelegramAlertsActive();
+
   return {
-    onApprovalCreated: isTelegramConfigured() ? sendApprovalPrompt : undefined,
-    onKillSwitchTripped: isTelegramConfigured()
-      ? sendKillSwitchAlert
-      : undefined,
+    onApprovalCreated: alertsActive ? sendApprovalPrompt : undefined,
+    onKillSwitchTripped: alertsActive ? sendKillSwitchAlert : undefined,
     rateLimitBucket,
     callerCustomerId: verifiedIdentity?.customerId,
   };
@@ -462,7 +468,7 @@ app.post(
         tripKillSwitch: true,
       });
 
-      if (isTelegramConfigured()) {
+      if (isTelegramAlertsActive()) {
         try {
           await sendKillSwitchAlert(reason);
         } catch (err) {

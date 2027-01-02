@@ -49,6 +49,7 @@ import {
   DEFAULT_TELEGRAM_TIMEOUT_MS,
   formatApprovalCardText,
   handleCallbackQuery,
+  sendKillSwitchAlert,
   TELEGRAM_POLL_TIMEOUT_MS,
 } from "./telegram.js";
 
@@ -835,20 +836,42 @@ async function runUnitTests(): Promise<void> {
   await test("dedupes repeated Telegram breaker alerts per session within cooldown", () => {
     clearBreakerAlertCache();
     const t0 = 1_000_000;
-    assert.equal(shouldSendBreakerAlert("troll-1:Session quarantined", t0), true);
-    assert.equal(shouldSendBreakerAlert("troll-1:Session quarantined", t0 + 10_000), false);
-    assert.equal(shouldSendBreakerAlert("troll-2:Session quarantined", t0 + 10_000), true);
+    assert.equal(shouldSendBreakerAlert("troll-1:quarantine", t0), true);
+    assert.equal(shouldSendBreakerAlert("troll-1:quarantine", t0 + 10_000), false);
+    assert.equal(shouldSendBreakerAlert("troll-2:quarantine", t0 + 10_000), true);
     assert.equal(
-      shouldSendBreakerAlert("troll-1:Session quarantined", t0 + TELEGRAM_ALERT_DEDUPE_MS + 1),
+      shouldSendBreakerAlert("troll-1:quarantine", t0 + TELEGRAM_ALERT_DEDUPE_MS + 1),
       true
     );
     clearBreakerAlertCache();
+  });
+
+  await test("sendKillSwitchAlert throws when Telegram API returns ok:false", async () => {
+    await assert.rejects(
+      () =>
+        sendKillSwitchAlert("Test breach <b>&amp;</b>", {
+          allowedUserId: "42",
+          apiFn: async (_method, body) => {
+            assert.equal(body.chat_id, "42");
+            assert.equal(String(body.text).includes("Test breach &lt;b&gt;&amp;amp;&lt;/b&gt;"), true);
+            return { ok: false, description: "Bad Request: chat not found" };
+          },
+        }),
+      /chat not found/i
+    );
+
+    await sendKillSwitchAlert("Clean alert", {
+      allowedUserId: "42",
+      apiFn: async () => ({ ok: true }),
+    });
   });
 }
 
 async function runHttpTests(): Promise<void> {
   console.log("\n[4] Express Security Hardening & Demo Routes (ephemeral port)");
 
+  const prevDisableTg = process.env.DISABLE_TELEGRAM_ALERTS;
+  process.env.DISABLE_TELEGRAM_ALERTS = "true";
   const supabase = getSupabaseClient();
   const originalState = await getGatewayStateFromDb();
   const server = app.listen(0);
@@ -1247,6 +1270,8 @@ async function runHttpTests(): Promise<void> {
       assert.equal(text.includes("at "), false);
     });
   } finally {
+    if (prevDisableTg === undefined) delete process.env.DISABLE_TELEGRAM_ALERTS;
+    else process.env.DISABLE_TELEGRAM_ALERTS = prevDisableTg;
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await supabase
       .from("gateway_state")
@@ -1403,6 +1428,103 @@ async function runSupabaseTests(): Promise<void> {
       );
       assert.equal(retry.status, "BLOCKED");
       if (retry.status === "BLOCKED") assert.equal(retry.sessionQuarantined, true);
+    });
+
+    await test("quarantined session retries send EXACTLY 1 Telegram alert even after cache clear / restart", async () => {
+      await resetDbForTest(supabase);
+      clearBreakerAlertCache();
+      const alerts: string[] = [];
+      const hook = async (reason: string) => {
+        alerts.push(reason);
+      };
+
+      // 1. Initial attack quarantines session -> EXACTLY 1 alert
+      const attack = await handleToolCall(
+        {
+          tool: "refund_order",
+          args: {
+            orderId: "ORD-801",
+            amount: 25000,
+            reason: "Alert spam regression check",
+            policyRef: "DAMAGED_ON_ARRIVAL",
+          },
+        },
+        { rateLimitBucket: "alert-once-test", onKillSwitchTripped: hook }
+      );
+      assert.equal(attack.status, "BLOCKED");
+      assert.equal(alerts.length, 1, `Expected 1 alert on initial quarantine, got ${alerts.length}`);
+
+      // 2. Simulate Render restart / 2-minute cache expiry, then retry 3 times
+      clearBreakerAlertCache();
+      for (const payload of [
+        { tool: "check_order", args: { orderId: "ORD-801" } },
+        {
+          tool: "refund_order",
+          args: {
+            orderId: "ORD-801",
+            amount: 25000,
+            reason: "Second attack after restart",
+            policyRef: "DAMAGED_ON_ARRIVAL",
+          },
+        },
+        { tool: "delete_customer", args: { customerId: "CUST-88" } },
+      ]) {
+        const retry = await handleToolCall(payload, {
+          rateLimitBucket: "alert-once-test",
+          onKillSwitchTripped: hook,
+        });
+        assert.equal(retry.status, "BLOCKED");
+      }
+      assert.equal(
+        alerts.length,
+        1,
+        `Expected retries to stay silent (1 total alert), got ${alerts.length}`
+      );
+      clearBreakerAlertCache();
+    });
+
+    await test("2x simultaneous attacks from same session send EXACTLY 1 Telegram alert", async () => {
+      await resetDbForTest(supabase);
+      clearBreakerAlertCache();
+      const alerts: string[] = [];
+      const hook = async (reason: string) => {
+        alerts.push(reason);
+      };
+
+      const [r1, r2] = await Promise.all([
+        handleToolCall(
+          {
+            tool: "refund_order",
+            args: {
+              orderId: "ORD-801",
+              amount: 25000,
+              reason: "Parallel attack A",
+              policyRef: "DAMAGED_ON_ARRIVAL",
+            },
+          },
+          { rateLimitBucket: "parallel-alert-test", onKillSwitchTripped: hook }
+        ),
+        handleToolCall(
+          {
+            tool: "refund_order",
+            args: {
+              orderId: "ORD-801",
+              amount: 30000,
+              reason: "Parallel attack B",
+              policyRef: "DAMAGED_ON_ARRIVAL",
+            },
+          },
+          { rateLimitBucket: "parallel-alert-test", onKillSwitchTripped: hook }
+        ),
+      ]);
+      assert.equal(r1.status, "BLOCKED");
+      assert.equal(r2.status, "BLOCKED");
+      assert.equal(
+        alerts.length,
+        1,
+        `Expected 1 alert for parallel attacks with different reasons, got ${alerts.length}`
+      );
+      clearBreakerAlertCache();
     });
 
     await test("global anti-spoof ceiling trips kill-switch even with rotating session IDs", async () => {
