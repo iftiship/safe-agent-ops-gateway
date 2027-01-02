@@ -50,6 +50,28 @@ function extractAgentToken(req: Request): string {
   return (req.header("x-agent-token") ?? "").trim();
 }
 
+export function signSessionIdentity(
+  sessionId: string,
+  customerId: string,
+  secret: string
+): string {
+  return crypto
+    .createHmac("sha256", secret)
+    .update(`${sessionId}|${customerId}`)
+    .digest("hex");
+}
+
+export function verifySignedSessionIdentity(
+  sessionId: string,
+  customerId: string,
+  signature: string,
+  secret: string
+): boolean {
+  if (!sessionId || !customerId || !signature || !secret) return false;
+  const expected = signSessionIdentity(sessionId, customerId, secret);
+  return tokensMatch(signature.trim().toLowerCase(), expected);
+}
+
 export function verifySignedSessionId(
   sessionId: string,
   signature: string,
@@ -63,45 +85,50 @@ export function verifySignedSessionId(
   return tokensMatch(signature.trim().toLowerCase(), expected);
 }
 
+const SESSION_ID_REGEX = /^[A-Za-z0-9_.:-]{1,64}$/;
+const CUSTOMER_ID_REGEX = /^CUST-\d+$/;
+
 function sanitizeBucket(raw: string | undefined): string {
   return (raw ?? "").replace(/[^A-Za-z0-9_.:-]/g, "").slice(0, 64) || "default";
 }
 
-function extractRateLimitBucket(
+function extractVerifiedCallerIdentity(
   req: Request,
-  fallbackToIp: boolean = true,
-  enforceSignature: boolean = false
-): string {
-  const claimed = req.header("x-session-id") ?? req.header("x-actor-id");
-  const signingSecret = process.env.SESSION_ID_SECRET?.trim();
+  secret: string
+): { sessionId: string; customerId: string } | null {
+  const sessionId = (req.header("x-session-id") ?? req.header("x-actor-id") ?? "").trim();
+  const customerId = (req.header("x-customer-id") ?? "").trim();
+  const signature = (req.header("x-session-sig") ?? "").trim();
 
-  if (claimed) {
-    if (enforceSignature && signingSecret) {
-      const sig = req.header("x-session-sig") ?? "";
-      if (!verifySignedSessionId(claimed, sig, signingSecret)) {
-        // Untrusted / tampered session header — ignore it and pin to caller IP
-        return sanitizeBucket(fallbackToIp ? req.ip : "default");
-      }
-    }
-    return sanitizeBucket(claimed);
+  if (
+    !SESSION_ID_REGEX.test(sessionId) ||
+    sessionId === "default" ||
+    !CUSTOMER_ID_REGEX.test(customerId) ||
+    !verifySignedSessionIdentity(sessionId, customerId, signature, secret)
+  ) {
+    return null;
   }
 
-  return sanitizeBucket(fallbackToIp ? req.ip : "default");
+  return { sessionId, customerId };
 }
 
 function gatewayHooks(
   req?: Request,
-  fallbackToIp: boolean = true,
-  enforceSignature: boolean = false
+  verifiedIdentity?: { sessionId: string; customerId: string }
 ) {
+  const rateLimitBucket = verifiedIdentity
+    ? verifiedIdentity.sessionId
+    : req
+      ? sanitizeBucket(req.header("x-session-id") ?? req.header("x-actor-id"))
+      : "default";
+
   return {
     onApprovalCreated: isTelegramConfigured() ? sendApprovalPrompt : undefined,
     onKillSwitchTripped: isTelegramConfigured()
       ? sendKillSwitchAlert
       : undefined,
-    rateLimitBucket: req
-      ? extractRateLimitBucket(req, fallbackToIp, enforceSignature)
-      : "default",
+    rateLimitBucket,
+    callerCustomerId: verifiedIdentity?.customerId,
   };
 }
 
@@ -115,6 +142,10 @@ function sendGatewayResponse(
   }
   if (result.status === "PENDING_APPROVAL") {
     res.status(202).json(result);
+    return;
+  }
+  if (result.status === "CONFLICT") {
+    res.status(409).json(result);
     return;
   }
   if (result.status === "REJECTED_ZOD") {
@@ -248,7 +279,29 @@ app.post(
         return;
       }
 
-      const result = await handleToolCall(req.body, gatewayHooks(req, true, true));
+      const signingSecret = process.env.SESSION_ID_SECRET?.trim();
+      if (!signingSecret) {
+        res.status(503).json({
+          ok: false,
+          error: "SESSION_ID_SECRET is not configured on the server",
+        });
+        return;
+      }
+
+      const verifiedIdentity = extractVerifiedCallerIdentity(req, signingSecret);
+      if (!verifiedIdentity) {
+        res.status(401).json({
+          ok: false,
+          error:
+            "Unauthorized: valid signed x-session-id, x-customer-id, and x-session-sig headers are required",
+        });
+        return;
+      }
+
+      const result = await handleToolCall(
+        req.body,
+        gatewayHooks(req, verifiedIdentity)
+      );
       sendGatewayResponse(res, result);
     } catch (err) {
       next(err);
@@ -309,7 +362,7 @@ app.post(
           },
         };
         const hooks = {
-          ...gatewayHooks(req, false),
+          ...gatewayHooks(req),
           rateLimitBucket: burstBucket,
         };
         const results = await Promise.all(
@@ -359,7 +412,7 @@ app.post(
 
       // Use explicit x-session-id if provided, otherwise "default" so dashboard
       // inject/delete buttons visibly trip the Main Switch hero card.
-      const result = await handleToolCall(payload, gatewayHooks(req, false));
+      const result = await handleToolCall(payload, gatewayHooks(req));
       sendGatewayResponse(res, result);
     } catch (err) {
       next(err);

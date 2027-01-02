@@ -83,6 +83,17 @@ export type GatewayResponse =
       };
     }
   | {
+      status: "CONFLICT";
+      reason: string;
+      existingApproval: {
+        id: string;
+        orderId: string;
+        amount: number;
+        policyRef: string;
+        expiresAt: string;
+      };
+    }
+  | {
       status: "BLOCKED" | "REJECTED_ZOD";
       reason: string;
       killSwitchTripped: boolean;
@@ -97,6 +108,8 @@ export interface GatewayOptions {
   onKillSwitchTripped?: (reason: string) => Promise<void>;
   // Optional per-session / per-actor rate-limit bucket (defaults to "default")
   rateLimitBucket?: string;
+  // Verified customer ID used to enforce order ownership (e.g. "CUST-02")
+  callerCustomerId?: string;
 }
 
 /**
@@ -207,7 +220,8 @@ export async function handleToolCall(
       recentCallTimestamps: [],
     },
     order,
-    nowMs
+    nowMs,
+    options.callerCustomerId
   );
 
   // Layer 4: Act + write immutable audit trail
@@ -242,14 +256,43 @@ export async function handleToolCall(
     const safeReason = redactString(call.args.reason);
 
     // Atomic create-or-reuse (FOR UPDATE on order + partial unique index on PENDING).
-    // Even 20 identical requests arriving in the same millisecond create EXACTLY ONE approval row.
-    const { created, approval } = await createOrGetPendingApprovalInDb({
+    // Identical amount + policy_ref reuse the existing approval; conflicting asks return 409 CONFLICT.
+    const { created, conflict, approval } = await createOrGetPendingApprovalInDb({
       orderId: call.args.orderId,
       amount: call.args.amount,
       reason: safeReason,
       policyRef: call.args.policyRef,
       ttlSeconds: 120,
+      sessionBucket: bucket,
     });
+
+    if (conflict) {
+      const conflictReason = `Conflict: a pending refund for ₹${approval.amount} (${approval.policyRef}) already exists on ${approval.orderId} — resolve it before requesting ₹${call.args.amount} (${call.args.policyRef})`;
+      await logAuditEventInDb({
+        tool: call.tool,
+        verdict: "BLOCK",
+        reason: conflictReason,
+        payload: redactValue({
+          ...call.args,
+          existingApprovalId: approval.id,
+          existingAmount: approval.amount,
+          existingPolicyRef: approval.policyRef,
+          conflictPending: true,
+        }),
+      });
+
+      return {
+        status: "CONFLICT",
+        reason: conflictReason,
+        existingApproval: {
+          id: approval.id,
+          orderId: approval.orderId,
+          amount: approval.amount,
+          policyRef: approval.policyRef,
+          expiresAt: approval.expiresAt,
+        },
+      };
+    }
 
     // Attach verified DB receipt math so Telegram cards prevent blind "rubber-stamp" approvals (OWASP ASI09)
     const approvalWithPreview: DbApprovalRequest = order

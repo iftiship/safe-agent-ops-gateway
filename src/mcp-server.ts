@@ -36,12 +36,15 @@ function gatewayHooks() {
       ? sendKillSwitchAlert
       : undefined,
     rateLimitBucket: process.env.MCP_SESSION_ID?.trim() || undefined,
+    callerCustomerId: process.env.MCP_CUSTOMER_ID?.trim() || undefined,
   };
 }
 
 function toMcpResponse(result: Awaited<ReturnType<typeof handleToolCall>>) {
   const isError =
-    result.status === "BLOCKED" || result.status === "REJECTED_ZOD";
+    result.status === "BLOCKED" ||
+    result.status === "CONFLICT" ||
+    result.status === "REJECTED_ZOD";
   return {
     content: [
       {

@@ -66,7 +66,8 @@ export function evaluateToolCallWithOrder(
   call: ToolCall,
   state: GatewayState,
   order: Order | null,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  callerCustomerId?: string
 ): PolicyDecision {
   // 1. Kill-switch check: if frozen, block EVERYTHING (even reads)
   if (state.killSwitchActive) {
@@ -99,8 +100,24 @@ export function evaluateToolCallWithOrder(
     };
   }
 
-  // 4. Safe read-only tool
+  // 4. Safe read-only tool (with order ownership check when caller identity is bound)
   if (call.tool === "check_order") {
+    if (callerCustomerId) {
+      if (!order) {
+        return {
+          verdict: "BLOCK",
+          reason: `Order ${call.args.orderId} not found or access denied`,
+          tripKillSwitch: false,
+        };
+      }
+      if (order.customerId !== callerCustomerId) {
+        return {
+          verdict: "BLOCK",
+          reason: `Access denied: order ${call.args.orderId} does not belong to caller`,
+          tripKillSwitch: false,
+        };
+      }
+    }
     return {
       verdict: "ALLOW",
       reason: "Read-only order lookup is safe",
@@ -115,6 +132,15 @@ export function evaluateToolCallWithOrder(
     return {
       verdict: "BLOCK",
       reason: `Order ${orderId} does not exist`,
+      tripKillSwitch: false,
+    };
+  }
+
+  // Ownership check: never leak order value/status or allow refunding another customer's order
+  if (callerCustomerId && order.customerId !== callerCustomerId) {
+    return {
+      verdict: "BLOCK",
+      reason: `Access denied: order ${orderId} does not belong to caller`,
       tripKillSwitch: false,
     };
   }
@@ -203,9 +229,12 @@ export function evaluateToolCallWithOrder(
 export function evaluateToolCall(
   call: ToolCall,
   state: GatewayState,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  callerCustomerId?: string
 ): PolicyDecision {
   const order =
-    call.tool === "refund_order" ? getOrder(call.args.orderId) : null;
-  return evaluateToolCallWithOrder(call, state, order, nowMs);
+    call.tool === "refund_order" || call.tool === "check_order"
+      ? getOrder(call.args.orderId)
+      : null;
+  return evaluateToolCallWithOrder(call, state, order, nowMs, callerCustomerId);
 }

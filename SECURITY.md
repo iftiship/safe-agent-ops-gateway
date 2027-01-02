@@ -19,7 +19,8 @@ This repository is designed as a working demonstration, not a drop-in PCI/HIPAA-
 - **Lock down Supabase reads:** The demo migrations expose read-only public access on `audit_logs`, `approval_requests`, `gateway_state`, and `quarantined_sessions` so the dashboard loads without login. Put these tables behind **Supabase Auth + RLS** in production.
 - **Never give agents gateway secrets:** Only pass `AGENT_API_TOKEN` to the AI agent. Keep `SUPABASE_SERVICE_ROLE_KEY`, `TELEGRAM_BOT_TOKEN`, and `ADMIN_RESET_TOKEN` exclusively inside the gateway process (and isolate `.env` when running local MCP clients).
 - **Anchor audit chain heads externally:** The Postgres SHA-256 hash chain detects in-place edits and mid-chain deletions, but protecting against tail truncation or privileged DB recomputation requires shipping the latest hash to external append-only storage.
-- **Enforce requester ownership:** Add caller-to-order ownership verification before executing refunds in multi-user production environments.
+- **Keep `verify_audit_chain()` behind the gateway:** Migration `007_security_hardening.sql` revokes direct `anon`/`authenticated` execute access so callers must use the cached `GET /api/audit/verify` route.
+- **Bind real auth identities to `x-customer-id`:** `POST /api/tool-call` enforces HMAC-signed `x-session-id` + `x-customer-id` order ownership checks (and fails closed if `SESSION_ID_SECRET` is unset). Mint those signatures strictly from your authenticated backend, never from untrusted client input.
 
 ## Supported Versions
 
